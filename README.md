@@ -55,6 +55,7 @@ as source.
 | Family | Directory | Sensor | Sources of its register values |
 |---|---|---|---|
 | `fh8852v100` | `galaxycore_gc4653` | GalaxyCore GC4653, 2560x1440 at 15-30 fps, MIPI 2-lane RAW10 | GalaxyCore's datasheet (V1.0), and for the PLL/analog start-up and gain steps the datasheet omits, [sophgo/SensorSupportList](https://github.com/sophgo/SensorSupportList) (BSD-2-Clause, notice kept in `gc4653_mipi.h`) |
+| `fh8852v200` | `imagedesign_mis4001` | MIS4001, 2560x1440 at 15, 20 and 25 fps, MIPI 2-lane RAW10 | The library in the Tuya F1602-D2's stock firmware (see below) |
 
 Its ISP defaults are the SDK's JX-F22 tables and its `.hex` tuning the SDK's
 GC4633 files until the sensor is tuned on a camera, with two changes.
@@ -84,12 +85,54 @@ those bytes scaled, under a majestic that does not apply `image.saturation`,
 looked the same (OpenIPC/firmware#1610). The SDK's JX-F22 night tuning zeroes
 the bytes at `0x4a0`-`0x4a1`, which is how this block was found.
 
+### MIS4001 (`fh8852v200/imagedesign_mis4001`)
+
+Written for the Tuya F1602-D2 (OpenIPC/builder#291), whose stock firmware
+(`8.37.200`, application `dgiot`, platform "HC1702") has a MIS4001 library
+the SDK does not. `mis4001_mipi.h` holds that library's register lists, picture
+attributes, white-balance presets and local-tone-mapping curves, read out of it;
+`mis4001_mipi.c` is written here on the SDK's `common/` (the stock library was
+built on the same `sensor_common`, down to its version string) and keeps that
+library's behaviour, which a harness driving both builds through every
+interface slot against a simulated sensor shows register for register, except
+in four places:
+
+- **Orientation** (OpenIPC/majestic#416). The stock library wrote the
+  orientation register, read it straight back, and moved only one of the two
+  readout windows, chosen by what it read. A readback that still showed the
+  previous orientation left a stale window and a magenta picture until the
+  next switch. Here both windows are written from the orientation asked for,
+  to the four states the stock library reached from a fresh start, which were
+  checked on the camera. The Bayer table is the one measured there
+  (OpenIPC/builder#292).
+- `get_flipmirror` reports both bits, as `isp_sensor_if.h` defines them; the
+  stock library returned the flip bit alone.
+- The gain is cached whole. The stock library kept it in a byte, so after a
+  gain above 255 a request equal to its low byte was skipped.
+- After a refused format, `get_vi_attr` and `set_sns_frame_height` return an
+  error. The stock library read through a null table there and crashed.
+
+The tuning files came from the F1602-D2 builder profile, where they were made:
+the SDK's OVOS05 tuning (the stock MIS4001 tuning could not be recovered),
+with three changes measured on that camera.
+
+- **Black level** (`0x2bc`, 12 x u16): scaled to 50 %. The OVOS05 values are
+  about 2x too high for this sensor and turned shadows green; checked on a
+  ColorChecker shown on a monitor (dark greys neutral; 30 % goes magenta).
+- **Colour matrices** (`0x238`, 4 x 24 bytes, 3x3 int13 with rows summing to
+  512): a gentle fitted matrix, `[[561, -76, 27], [-178, 721, -31], [-8, -26,
+  546]]`.
+- **3D noise reduction:** the coefficient-index nibbles at `0x334` set to 0
+  and the strength curve at `0x33c` halved, which removes the ghosting trails
+  behind dark objects moving against a dark background.
+
 ## Building
 
 Each sensor directory has a self-contained `Makefile`; pass the toolchain:
 
 ```sh
 make -C libraries/sensor/fh8852v100/galaxycore_gc4653 CC=arm-openipc-linux-musleabi-gcc
+make -C libraries/sensor/fh8852v200/imagedesign_mis4001 CC=arm-openipc-linux-musleabi-gcc
 ```
 
 ## Licence
