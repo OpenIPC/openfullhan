@@ -389,9 +389,16 @@ static FH_SINT32 mis4001_set_iris(FH_UINT32 iris)
     return 0;
 }
 
+/*
+ * A direct write to REG_AGAIN moves the value mis4001_set_sns_gain() compares
+ * with, or the next AE gain equal to its last one would be skipped and the
+ * sensor would keep this write's gain.
+ */
 static FH_SINT32 mis4001_set_sns_reg(FH_UINT16 addr, FH_UINT16 data)
 {
     Sensor_Write(addr, data);
+    if (addr == REG_AGAIN)
+        st.last_again_reg = data & 0xff;
     return 0;
 }
 
