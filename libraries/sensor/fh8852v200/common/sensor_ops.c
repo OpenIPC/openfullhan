@@ -510,8 +510,33 @@ void Sensor_WriteEx(FH_UINT16 addr, FH_UINT16 data, int no_ack)
 #endif
 }
 
+#ifndef OS_RTT
+/*
+ * Undoes a SensorDevice_Init() that failed part way, so the sensor and ISP
+ * devices it opened are not left open: an open sensor descriptor would make
+ * every later SensorDevice_Init() refuse as "already opened".
+ */
+static void sensor_device_init_undo(void)
+{
+	if (sdev.fd > 0)
+		close(sdev.fd);
+	sdev.fd = -1;
+	if (sensor_isp_device > 0)
+		close(sensor_isp_device);
+	sensor_isp_device = -1;
+}
+#endif
+
 int SensorDevice_Init(FH_UINT16 i2c_devid, FH_UINT8 mode)
 {
+#ifndef OS_RTT
+	/* Before get_sensor_version(), which would open the ISP device again. */
+	if(sdev.fd > 0)
+	{
+		perror("Error: Sensor device opened !\n");
+		return -1;
+	}
+#endif
 	get_sensor_version();
 #ifdef OS_RTT
 
@@ -528,11 +553,6 @@ int SensorDevice_Init(FH_UINT16 i2c_devid, FH_UINT8 mode)
 	sdev.mode = mode;
 #else
 	int ret;
-	if(sdev.fd > 0)
-		{
-			perror("Error: Sensor device opened !\n");
-			return -1;
-		}
 
 		if(mode > 3 )
 			sdev.dev = SPI_DEVICE;
@@ -547,6 +567,7 @@ int SensorDevice_Init(FH_UINT16 i2c_devid, FH_UINT8 mode)
 		if(sdev.fd < 0)
 		{
 			perror("ERROR: Unable to open sensor!");
+			sensor_device_init_undo();
 			return -1;
 		}
 
@@ -555,6 +576,7 @@ int SensorDevice_Init(FH_UINT16 i2c_devid, FH_UINT8 mode)
 		if(ret < 0)
 		{
 			perror("Error: Unable to set address mode!\n");
+			sensor_device_init_undo();
 			return -1;
 		}
 
@@ -562,6 +584,7 @@ int SensorDevice_Init(FH_UINT16 i2c_devid, FH_UINT8 mode)
 		if (ret < 0)
 		{
 			perror("Error: Unable to set slave address!\n");
+			sensor_device_init_undo();
 			return -1;
 		}
 #endif
