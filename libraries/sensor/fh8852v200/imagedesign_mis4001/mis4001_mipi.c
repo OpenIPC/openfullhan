@@ -6,9 +6,10 @@
  * those of the library in the Tuya F1602-D2's stock firmware. The code is
  * written here and keeps that library's behaviour, with the changes the
  * comments below mark: the orientation, which that library could leave in a
- * magenta picture (OpenIPC/majestic#416), and three smaller faults.
+ * magenta picture (OpenIPC/majestic#416), and smaller faults.
  */
 
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -44,7 +45,6 @@ static const FH_UINT16 mis4001_addr8[] = {0x60, 0x62};
 
 #define MIN_AGAIN       0x40    /* 1x, U.6 */
 #define MAX_AGAIN       1008    /* 15.75x: coarse 8x, fine 63/32 */
-#define MAX_AGAIN_AE    0x7fff  /* what the stock library told the AE */
 #define MIN_RST_LINE    5
 
 #define N_MODES ((int)(sizeof(mis4001_modes) / sizeof(mis4001_modes[0])))
@@ -65,19 +65,21 @@ static struct {
     int wdr;
     int mode;                   /* index into mis4001_modes, -1 for none */
     FH_UINT32 vts;              /* frame length as set_sns_fmt() read it back */
-    FH_UINT32 hsf;              /* lines per second */
+    FH_UINT32 hsf;              /* lines per second at the mode's own rate */
+    FH_UINT32 cur_hsf;          /* lines per second now, with slow shutter */
     FH_UINT32 cur_intt;
     FH_UINT32 cur_again;
     FH_UINT32 exposure_ratio;
     FH_UINT32 max_intt;
     FH_UINT32 full_line_std;
     FH_UINT32 min_rst_line;
-    int last_again;             /* the gain REG_AGAIN holds, -1 if unknown */
+    int last_again_reg;         /* the value REG_AGAIN holds, -1 if unknown */
 } st = {
     .addr8 = 0x60,
+    .mode = -1,
     .exposure_ratio = 0x100,
     .min_rst_line = MIN_RST_LINE,
-    .last_again = -1,
+    .last_again_reg = -1,
 };
 
 static int find_mode(void)
@@ -95,8 +97,9 @@ static int find_mode(void)
  * u16FrameRate is left as the ISP set it: the stock library never wrote it,
  * and that is what has run on the camera. A rate of 12 stands for 12.5 fps.
  *
- * The stock library had no mode until set_sns_fmt() and read through a null
- * table here when the format had been refused; this reports the refusal.
+ * The attributes are those of the format set_sns_fmt() last accepted. The
+ * stock library read through a null table here before any format, or after a
+ * refused one; this reports that there is none.
  */
 static FH_SINT32 mis4001_get_vi_attr(ISP_VI_ATTR_S *vi)
 {
@@ -105,8 +108,6 @@ static FH_SINT32 mis4001_get_vi_attr(ISP_VI_ATTR_S *vi)
     if (!vi)
         return -3002;
     if (st.mode < 0 || st.mode >= N_MODES)
-        st.mode = find_mode();
-    if (st.mode < 0)
         return -3005;
     src = mis4001_modes[st.mode].vi;
     vi->u16WndHeight = src->u16WndHeight;
@@ -142,30 +143,33 @@ static FH_SINT32 mis4001_calc_sns_valid_intt(FH_UINT32 *intt)
 
 /*
  * The gain in U.6, 1x to 15.75x: the coarse power of two in bits 6:5 of
- * REG_AGAIN and 32 fine steps of it in bits 4:0. The stock library kept the
- * last gain in a byte, so after a gain above 255 a request equal to its low
- * byte was skipped and the sensor kept the old gain; this keeps the whole
- * value.
+ * REG_AGAIN and 32 fine steps of it in bits 4:0. The register is written only
+ * when the value for it changes, so gains that round to the same step cost no
+ * I2C. The stock library compared the requested gain with a byte-wide copy of
+ * the last one: after a gain above 255 a request equal to its low byte was
+ * skipped and the sensor kept the old gain.
  */
 static FH_SINT32 mis4001_set_sns_gain(FH_UINT32 again, FH_UINT8 fNo)
 {
     FH_UINT32 g = again;
     unsigned int shift = 0;
+    int reg;
 
     (void)fNo;
     if (g < MIN_AGAIN)
         g = MIN_AGAIN;
     if (g > MAX_AGAIN)
         g = MAX_AGAIN;
-    if ((int)g == st.last_again)
-        return 0;
     while (shift <= 4 && g > 63) {
         g >>= 1;
         shift++;
     }
-    Sensor_Write(REG_AGAIN, (32 * (shift - 1) + g - 32) & 0xff);
+    reg = (32 * (shift - 1) + g - 32) & 0xff;
     st.cur_again = g << shift;
-    st.last_again = (int)st.cur_again;
+    if (reg == st.last_again_reg)
+        return 0;
+    Sensor_Write(REG_AGAIN, reg);
+    st.last_again_reg = reg;
     return 0;
 }
 
@@ -175,19 +179,24 @@ static FH_SINT32 mis4001_calc_sns_valid_gain(FH_UINT32 *again)
     return 0;
 }
 
-/* Slow shutter: the line length stretched by frameH / VTS and the exposure
- * opened to the frame, as the stock library does it. */
+/*
+ * Slow shutter: the line length stretched by frameH / VTS and the exposure
+ * opened to the frame, as the stock library does it. The frame keeps its VTS
+ * lines, each longer, so the line rate the AE is told falls by the same
+ * ratio; the stock library went on reporting the mode's own.
+ */
 static FH_SINT32 mis4001_set_sns_frame_height(FH_UINT32 frameH)
 {
     ISP_VI_ATTR_S vi;
     FH_UINT32 hts;
 
     memset(&vi, 0, sizeof(vi));
-    if (mis4001_get_vi_attr(&vi) != 0 || st.vts == 0)
+    if (mis4001_get_vi_attr(&vi) != 0 || st.vts == 0 || frameH == 0)
         return -1;
     hts = frameH * vi.u16WndWidth / st.vts;
     Sensor_Write(REG_HTS_L, hts & 0xff);
     Sensor_Write(REG_HTS_H, (hts >> 8) & 0xff);
+    st.cur_hsf = (FH_UINT32)((unsigned long long)st.hsf * st.vts / frameH);
     mis4001_set_sns_intt(st.vts - MIN_RST_LINE, 0);
     return 0;
 }
@@ -209,7 +218,7 @@ static FH_SINT32 mis4001_get_sns_ae_default(Sensor_AE_Default_S *d)
     d->minIntt = 1;
     d->maxIntt = st.max_intt;
     d->minAGain = MIN_AGAIN;
-    d->maxAGain = MAX_AGAIN_AE;
+    d->maxAGain = MAX_AGAIN;    /* the stock library said 0x7fff */
     d->fullLineStd = st.full_line_std;
     d->MinRstLine = st.min_rst_line;
     return 0;
@@ -219,7 +228,7 @@ static FH_SINT32 mis4001_get_sns_ae_info(Sensor_AE_INFO_S *info)
 {
     info->currIntt = st.cur_intt;
     info->currAGain = st.cur_again;
-    info->currHsf = st.hsf;
+    info->currHsf = st.cur_hsf ? st.cur_hsf : st.hsf;
     info->currFrameH = st.vts;
     return 0;
 }
@@ -291,11 +300,24 @@ static FH_VOID mis4001_reset(FH_VOID)
 {
 }
 
+/*
+ * The stock library probed before setting the sensor clock, ignored all three
+ * results and went on at 0x60 when no MIS4001 answered. This sets the clock
+ * first, so the probe does not depend on someone else having set it, and
+ * fails when anything does, so the ISP reports the sensor missing rather than
+ * streaming from registers nobody wrote.
+ */
 static FH_SINT32 mis4001_init(FH_VOID)
 {
-    mis4001_is_sensor_connect();
-    set_clk_rate(cis_clk, 24000000);
-    SensorDevice_Init(st.addr8 >> 1, I2C_MODE_A16D8);
+    st.inited = 0;
+    if (set_clk_rate(cis_clk, 24000000) != 0)
+        return -1;
+    if (!mis4001_is_sensor_connect()) {
+        fprintf(stderr, SENSOR_NAME ": no MIS4001 at 0x60 or 0x62\n");
+        return -1;
+    }
+    if (SensorDevice_Init(st.addr8 >> 1, I2C_MODE_A16D8) != 0)
+        return -1;
     mis4001_reset();
     st.inited = 1;
     return 0;
@@ -322,6 +344,8 @@ static FH_SINT32 mis4001_set_sns_fmt(int format)
 
     st.format = format;
     st.wdr = (format >> 16) & 1;
+    st.mode = -1;
+    st.cur_hsf = 0;
     if (!st.inited)
         return -1;
     st.mode = find_mode();
@@ -349,7 +373,7 @@ static FH_SINT32 mis4001_set_sns_fmt(int format)
     mis4001_set_sns_intt(st.max_intt, 0);
     mis4001_set_exposure_ratio(st.exposure_ratio);
     /* The list may have written the gain: write the minimum regardless. */
-    st.last_again = -1;
+    st.last_again_reg = -1;
     mis4001_set_sns_gain(MIN_AGAIN, 0);
     return 0;
 }

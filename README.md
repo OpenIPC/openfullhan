@@ -95,7 +95,7 @@ attributes, white-balance presets and local-tone-mapping curves, read out of it;
 built on the same `sensor_common`, down to its version string) and keeps that
 library's behaviour, which a harness driving both builds through every
 interface slot against a simulated sensor shows register for register, except
-in four places:
+in these places:
 
 - **Orientation** (OpenIPC/majestic#416). The stock library wrote the
   orientation register, read it straight back, and moved only one of the two
@@ -107,10 +107,20 @@ in four places:
   (OpenIPC/builder#292).
 - `get_flipmirror` reports both bits, as `isp_sensor_if.h` defines them; the
   stock library returned the flip bit alone.
-- The gain is cached whole. The stock library kept it in a byte, so after a
-  gain above 255 a request equal to its low byte was skipped.
-- After a refused format, `get_vi_attr` and `set_sns_frame_height` return an
-  error. The stock library read through a null table there and crashed.
+- The gain register is written only when its value changes. The stock
+  library compared requests with a byte-wide copy of the last gain, so after a
+  gain above 255 a request equal to its low byte was skipped and the sensor
+  kept the old gain.
+- Before any format, or after a refused one, `get_vi_attr` and
+  `set_sns_frame_height` return an error. The stock library read through a
+  null table there and crashed.
+- **AE limits.** The AE is told the gain tops out at 15.75x (1008 in U.6),
+  where the sensor does; the stock library said `0x7fff`. Under slow shutter
+  the line is stretched, and the AE is told the line rate that results; the
+  stock library went on reporting the mode's own.
+- `init` sets the sensor clock before it probes, and fails when no MIS4001
+  answers or the clock or I2C cannot be set up. The stock library probed
+  first and carried on regardless, at `0x60`.
 
 The tuning files came from the F1602-D2 builder profile, where they were made:
 the SDK's OVOS05 tuning (the stock MIS4001 tuning could not be recovered),
