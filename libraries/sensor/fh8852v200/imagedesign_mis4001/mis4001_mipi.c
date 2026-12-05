@@ -218,7 +218,14 @@ static FH_SINT32 mis4001_get_sns_ae_default(Sensor_AE_Default_S *d)
     d->minIntt = 1;
     d->maxIntt = st.max_intt;
     d->minAGain = MIN_AGAIN;
-    d->maxAGain = MAX_AGAIN;    /* the stock library said 0x7fff */
+    /*
+     * The stock library's ceiling, not the sensor's 15.75x: the tuning was
+     * made against it, and told the truth the AE settled at about 0.76x the
+     * gain and a picture about 15 % darker, well short of either limit
+     * (OpenIPC/majestic#416, measured on the F1602-D2).  What reaches the
+     * sensor is still capped at MAX_AGAIN by mis4001_set_sns_gain().
+     */
+    d->maxAGain = 0x7fff;
     d->fullLineStd = st.full_line_std;
     d->MinRstLine = st.min_rst_line;
     return 0;
