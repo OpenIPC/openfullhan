@@ -114,10 +114,14 @@ in these places:
 - Before any format, or after a refused one, `get_vi_attr` and
   `set_sns_frame_height` return an error. The stock library read through a
   null table there and crashed.
-- **AE limits.** The AE is told the gain tops out at 15.75x (1008 in U.6),
-  where the sensor does; the stock library said `0x7fff`. Under slow shutter
-  the line is stretched, and the AE is told the line rate that results; the
-  stock library went on reporting the mode's own.
+- **Slow shutter.** Under slow shutter the line is stretched, and the AE is
+  told the line rate that results; the stock library went on reporting the
+  mode's own. The AE's gain ceiling stays the stock library's `0x7fff`, not
+  the sensor's 15.75x: the tuning was made against it, and with the real
+  ceiling the AE settled at about 0.76x the gain and a picture about 15 %
+  darker, in the dark and in dim day light alike, well short of either limit
+  (measured on the F1602-D2, OpenIPC/majestic#416). The gain written to the
+  sensor is capped at 15.75x either way.
 - `init` sets the sensor clock before it probes, and fails when no MIS4001
   answers or the clock or I2C cannot be set up. The stock library probed
   first and carried on regardless, at `0x60`.
