@@ -23,6 +23,7 @@
 #endif
 
 #define JXK05_I2C_ADDR		(0x80 >> 1)
+#define JXK05_CHIP_ID		0x0505	/* 0x0a, 0x0b */
 
 #define ACTIVE_W_500W		2560
 #define ACTIVE_H_500W		1944

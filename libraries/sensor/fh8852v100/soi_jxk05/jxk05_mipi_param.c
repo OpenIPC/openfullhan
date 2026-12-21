@@ -10,7 +10,7 @@
 
 #define _NAME(n, s) n##_##s
 #if MULTI_SENSOR
-#define NAME(n) _NAME(n, GC4653_MIPI)
+#define NAME(n) _NAME(n, JXK05_MIPI)
 #else
 #define NAME(n) n
 #endif

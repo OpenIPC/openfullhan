@@ -149,11 +149,14 @@ static int GetExposureRatio(FH_UINT32 *r)
 	return 0;
 }
 
+/* A shorter frame first brings the shutter inside it. */
 static void WriteFrameLength(FH_UINT32 lines)
 {
 	if (lines > 0xffff)
 		lines = 0xffff;
 	vts = lines;
+	if (l_intt > vts - 4)
+		SetSensorIntt(l_intt);
 	Sensor_Write(0x23, (lines >> 8) & 0xff);
 	Sensor_Write(0x22, lines & 0xff);
 }
@@ -237,11 +240,12 @@ static int SetSensorFmt(int format)
 
 /*
  * API_ISP_SensorKick() fails with -1 when this is unset (../galaxycore_gc4653).
- * The list has already left standby; this says so again.
+ * The list has already left standby; this says so again, clearing only the
+ * standby bit, so that an orientation set before the kick stays.
  */
 static int Sensor_Kick(void)
 {
-	Sensor_Write(0x12, 0x00);
+	Sensor_Write(0x12, Sensor_Read(0x12) & ~0x40);
 	return 0;
 }
 
@@ -329,11 +333,27 @@ FH_UINT32 *NAME(GetSensorLtmCurve)(int idx)
 	return c[(idx >= 0 && idx < 11) ? idx : 0];
 }
 
+#if MULTI_SENSOR
+static int Sensor_Isconnect(void)
+{
+	unsigned short id;
+
+	SensorDevice_Init(JXK05_I2C_ADDR, 0);
+	id = (Sensor_Read(0x0a) << 8) | Sensor_Read(0x0b);
+	SensorDevice_Close();
+	return id == JXK05_CHIP_ID;
+}
+#endif
+
 #define SENSOR_JXK05_MIPI "jxk05_mipi"
 struct isp_sensor_if jxk05_mipi;
 
 struct isp_sensor_if *NAME(Sensor_Create)()
 {
+#if MULTI_SENSOR
+	if (!Sensor_Isconnect())
+		return 0;
+#endif
 	memset(&jxk05_mipi, 0, sizeof(struct isp_sensor_if));
 	jxk05_mipi.name = SENSOR_JXK05_MIPI;
 	jxk05_mipi.init = Sensor_Init;
