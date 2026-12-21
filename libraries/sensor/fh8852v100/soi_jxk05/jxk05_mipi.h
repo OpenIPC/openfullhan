@@ -1,3 +1,17 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/*
+ * SOI JX-K05 on the FH885x V100 ISP: 2560x1944 RAW10 over four MIPI lanes.
+ *
+ * The start-up list is the stock JX-K05 driver's 2560x1944 list, as the
+ * Herospeed firmware FH8856_K05_WIFI_BD_W_21.1.51.1 (the Ginzzu HK-4xxW
+ * add-on cameras, OpenIPC/firmware#3269) carries it in its AVServer. That
+ * driver has five lists, 87 pairs each, which differ only in the PLL
+ * (0x0e-0x10), the line length (0x20/0x21), the frame length (0x22/0x23)
+ * and the output window (0x24-0x26, 0x2d/0x2e): three for 2560x1440 and
+ * two for 2560x1944, at 20 fps (line length 0x384) and at 25 fps (0x2d0).
+ * This is the 25 fps one; SetSensorFmt() writes the line length of the
+ * mode asked for. Both have a frame of 2000 lines.
+ */
 #ifndef JXK05_MIPI_H_
 #define JXK05_MIPI_H_
 
@@ -8,11 +22,15 @@
 #define NAME(n) n
 #endif
 
-#define JXK05_I2C_ADDR          (0x80 >> 1)
-#define FRAM_W_500WP15          4000
-#define FRAM_H_500WP15          2500
-#define ACTIVE_W_500WP15        2560
-#define ACTIVE_H_500WP15        1944
+#define JXK05_I2C_ADDR		(0x80 >> 1)
+
+#define ACTIVE_W_500W		2560
+#define ACTIVE_H_500W		1944
+#define FRAM_H_500W		2000	/* 0x22/0x23 in both stock lists */
+#define HTS_500WP25		0x2d0	/* 0x20/0x21, 25 fps */
+#define HTS_500WP20		0x384	/* 0x20/0x21, 20 fps */
+/* The stock driver gives the ISP four pixel clocks a line-length unit. */
+#define HTS_TO_FRAM_W(h)	((h) * 4)
 
 static const FH_UINT16 Sensor_Cfg_JXK05_MIPI[] = {
     0x12, 0x40,
@@ -103,4 +121,5 @@ static const FH_UINT16 Sensor_Cfg_JXK05_MIPI[] = {
     0x19, 0x20,
     0x12, 0x00,
 };
+
 #endif

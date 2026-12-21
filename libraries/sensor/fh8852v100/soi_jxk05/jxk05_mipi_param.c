@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * ISP defaults the GC4653 library hands the V100 ISP. No GC4653 values
- * exist for this ISP, so these are the SDK's JX-F22 tables
- * (../soi_jxf22/jxf22_mipi_param.c) until it is tuned, with GC4653's own
- * Bayer order: Gr first (GRBG) in normal readout, R mirrored, B flipped,
- * Gb both (datasheet 6.1).
+ * ISP defaults the JX-K05 library hands the V100 ISP: the SDK's JX-F22
+ * tables (../soi_jxf22/jxf22_mipi_param.c), as ../galaxycore_gc4653 has
+ * them, until the sensor is tuned. The Bayer order is RGGB in every
+ * orientation, as the stock driver's table has it (all zero).
  */
 #include "types/type_def.h"
 #include "isp_common.h"

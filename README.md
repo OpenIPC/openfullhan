@@ -55,6 +55,7 @@ as source.
 | Family | Directory | Sensor | Sources of its register values |
 |---|---|---|---|
 | `fh8852v100` | `galaxycore_gc4653` | GalaxyCore GC4653, 2560x1440 at 15-30 fps, MIPI 2-lane RAW10 | GalaxyCore's datasheet (V1.0), and for the PLL/analog start-up and gain steps the datasheet omits, [sophgo/SensorSupportList](https://github.com/sophgo/SensorSupportList) (BSD-2-Clause, notice kept in `gc4653_mipi.h`) |
+| `fh8852v100` | `soi_jxk05` | SOI JX-K05, 2560x1944 at 12.5-25 fps, MIPI 4-lane RAW10 | The JX-K05 driver in a Herospeed firmware for the Ginzzu HK-4xxW add-on cameras (see below) |
 | `fh8852v200` | `imagedesign_mis4001` | MIS4001, 2560x1440 at 15, 20 and 25 fps, MIPI 2-lane RAW10 | The library in the Tuya F1602-D2's stock firmware (see below) |
 
 Its ISP defaults are the SDK's JX-F22 tables and its `.hex` tuning the SDK's
@@ -140,12 +141,64 @@ with three changes measured on that camera.
   and the strength curve at `0x33c` halved, which removes the ghosting trails
   behind dark objects moving against a dark background.
 
+### JX-K05 (`fh8852v100/soi_jxk05`)
+
+For the Ginzzu HK-428W/429W/840W/841W add-on Wi-Fi cameras (FH8856V100, PCB
+`SENSOR-K05-V1.1`; OpenIPC/firmware#3269). Their owner wrote the first
+version of the driver and the tuning and ran both on two of the cameras. The
+stock firmware, Herospeed's `FH8856_K05_WIFI_BD_W_21.1.51.1`, carries the
+stock JX-K05 driver linked into its `AVServer`; that driver is where the
+values below come from.
+
+- **Start-up list.** The stock driver's 2560x1944 list at 25 fps, unchanged
+  (`jxk05_mipi.h` describes its five lists).
+- **Frame timing.** The stock driver has 2560x1944 at 25 fps (line length
+  `0x2d0`) and 20 fps (`0x384`), both with 2000-line frames, and tells the
+  ISP a frame of four times the line length by 2000 lines. Here 25 fps is
+  the first list, and 20, 15 and 12.5 fps take the 20 fps line length with
+  2000, 2666 and 3200 lines. The first version wrote the 25 fps list for every
+  format and lengthened its frame from a nominal 2500 lines at 15 fps, so
+  the 15 fps majestic asks for came out at 20 fps (19.93 in
+  `/proc/driver/isp`), and it reported 4000 pixel clocks a line.
+- **MIPI.** The stock driver's: four lanes, the 400-449 Mbit/s band, long
+  frame on virtual channel 255.
+- **Gain.** At 4x and below, the stock driver sets `0x6a` to `0x3c` and `0x39`
+  to `0x41`; above it, the start-up list's `0x4c` and `0x71`. So does this one.
+- **Slow shutter.** The frame is the mode's times the multiple the ISP asks
+  for, as in the stock driver; the shutter is held 4 lines short of it.
+- The gain and shutter registers, the orientation bits and the Bayer order
+  (RGGB in every orientation) are the stock driver's, as the first version
+  had them.
+
+`jxk05_mipi_attr.hex` is the owner's tuning (3268 bytes, md5
+`3f82c143be2eac108e055ce348c23da6`): the SDK's OS05A tuning
+(`../omnivision_os05a/ovos05_mipi_attr.hex`) with four ranges taken from the
+stock firmware's 3076-byte tables, `jxk05_mipi_attr.hex` (day, at `0x276bb`
+in the firmware file, md5 `0b8905f6...`) and `jxk05_mipi_night_attr.hex`
+(night, at `0x2be3b`, md5 `5426f282...`):
+
+| Range | From |
+|---|---|
+| `0x0040`-`0x006f` | night |
+| `0x0088`-`0x009f` (white balance) | day |
+| `0x00e0`-`0x0157` (colour matrices) | day |
+| `0x0158`-`0x01bf` | night |
+
+The stock tables carry another header (`0x1906` at offset 2, where the V100
+SDK's have `0x0001`) and are 192 bytes shorter, so they cannot be used as they
+are: the V100 ISP library always reads 3268 bytes. The stock driver loads the
+day table by day and the night one by night (plus low-light and
+high-temperature variants). With the spliced file, the crushed shadows, blown
+highlights and green cast the OS05A tuning gave went away on the owner's
+cameras, by day and with night mode forced. There is no night file yet.
+
 ## Building
 
 Each sensor directory has a self-contained `Makefile`; pass the toolchain:
 
 ```sh
 make -C libraries/sensor/fh8852v100/galaxycore_gc4653 CC=arm-openipc-linux-musleabi-gcc
+make -C libraries/sensor/fh8852v100/soi_jxk05 CC=arm-openipc-linux-musleabi-gcc
 make -C libraries/sensor/fh8852v200/imagedesign_mis4001 CC=arm-openipc-linux-musleabi-gcc
 ```
 
