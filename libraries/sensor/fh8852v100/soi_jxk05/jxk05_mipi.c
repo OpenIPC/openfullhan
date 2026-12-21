@@ -40,6 +40,7 @@ static FH_UINT32 vts = FRAM_H_500W;		/* as written, slow shutter included */
 static FH_UINT32 m_gain = 0x40;
 static FH_UINT32 l_intt = 0x100;
 static int low_gain = -1;			/* analog setting written: 1 low, 0 high */
+static FH_UINT32 orient;			/* 0x12 bits 5:4, as last asked for */
 
 /*
  * Twice the frame rate, so that 12.5 fps stays whole. Any other format gets
@@ -221,8 +222,11 @@ static int SetSensorFmt(int format)
 	low_gain = -1;
 
 	SetSensorMipiCfg();
-	/* The list opens with standby (0x12 = 0x40) and ends by leaving it. */
-	Sensor_Write(Sensor_Cfg_JXK05_MIPI[0], Sensor_Cfg_JXK05_MIPI[1]);
+	/*
+	 * The list opens with standby (0x12 = 0x40) and ends by leaving it
+	 * (0x12 = 0x00); both keep the orientation.
+	 */
+	Sensor_Write(Sensor_Cfg_JXK05_MIPI[0], Sensor_Cfg_JXK05_MIPI[1] | orient);
 	usleep(10000);
 	for (i = 1; i < n - 1; i++)
 		Sensor_Write(Sensor_Cfg_JXK05_MIPI[2 * i],
@@ -233,19 +237,19 @@ static int SetSensorFmt(int format)
 	SetSensorIntt(frame_lines - 16);
 	SetSensorGain(0x40);
 	Sensor_Write(Sensor_Cfg_JXK05_MIPI[2 * (n - 1)],
-		     Sensor_Cfg_JXK05_MIPI[2 * (n - 1) + 1]);
+		     Sensor_Cfg_JXK05_MIPI[2 * (n - 1) + 1] | orient);
 	usleep(10000);
 	return 0;
 }
 
 /*
  * API_ISP_SensorKick() fails with -1 when this is unset (../galaxycore_gc4653).
- * The list has already left standby; this says so again, clearing only the
- * standby bit, so that an orientation set before the kick stays.
+ * The list has already left standby; this says so again. 0x12 is written
+ * from what was asked for, not read back: a failed read gives 0xffff.
  */
 static int Sensor_Kick(void)
 {
-	Sensor_Write(0x12, Sensor_Read(0x12) & ~0x40);
+	Sensor_Write(0x12, orient);
 	return 0;
 }
 
@@ -269,11 +273,11 @@ static int GetSensorReg(unsigned short addr, unsigned short *data)
 /* 0x12: bit 5 mirror, bit 4 flip; the Bayer order stays RGGB. */
 static int SetSensorFlipMirror(FH_UINT32 stat)
 {
-	FH_UINT32 tmp = Sensor_Read(0x12);
 	FH_UINT32 mirror = (stat >> 1) & 1;
 	FH_UINT32 flip = stat & 1;
 
-	Sensor_Write(0x12, (tmp & 0xffcf) | (mirror << 5) | (flip << 4));
+	orient = (mirror << 5) | (flip << 4);
+	Sensor_Write(0x12, orient);
 	return 0;
 }
 
@@ -281,6 +285,8 @@ static int GetSensorFlipMirror(FH_UINT32 *stat)
 {
 	FH_UINT32 tmp = Sensor_Read(0x12);
 
+	if (tmp > 0xff)
+		tmp = orient;
 	*stat = (tmp >> 4) & 0x3;
 	return 0;
 }

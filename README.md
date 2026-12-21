@@ -168,7 +168,9 @@ values below come from.
   for, as in the stock driver; the shutter is held 4 lines short of it.
 - The gain and shutter registers, the orientation bits and the Bayer order
   (RGGB in every orientation) are the stock driver's, as the first version
-  had them.
+  had them. The orientation is kept in the driver and written with every
+  `0x12` write (standby, stream on, kick) rather than read back, since a
+  failed I2C read gives `0xffff`.
 
 `jxk05_mipi_attr.hex` is the owner's tuning (3268 bytes, md5
 `3f82c143be2eac108e055ce348c23da6`): the SDK's OS05A tuning
