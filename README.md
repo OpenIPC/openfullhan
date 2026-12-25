@@ -129,14 +129,26 @@ in these places:
 
 The tuning files came from the F1602-D2 builder profile, where they were made:
 the SDK's OVOS05 tuning (the stock MIS4001 tuning could not be recovered),
-with three changes measured on that camera.
+with these changes measured on that camera.
 
-- **Black level** (`0x2bc`, 12 x u16): scaled to 50 %. The OVOS05 values are
-  about 2x too high for this sensor and turned shadows green; checked on a
-  ColorChecker shown on a monitor (dark greys neutral; 30 % goes magenta).
+- **Black level** (`0x2bc`, 12 x u16, one per gain step from 1x to 2048x):
+  scaled to 50 %. The OVOS05 values are about 2x too high for this sensor and
+  turned shadows green; checked on a ColorChecker shown on a monitor (dark
+  greys neutral; 30 % goes magenta). In `mis4001_mipi_attr.hex` the first three
+  steps are then raised by 5 %, against a purple tint in daylight shadows, and
+  the last four (256x and up) lowered by 10 %, against a teal one at dusk.
 - **Colour matrices** (`0x238`, 4 x 24 bytes, 3x3 int13 with rows summing to
-  512): a gentle fitted matrix, `[[561, -76, 27], [-178, 721, -31], [-8, -26,
-  546]]`.
+  512): in `mis4001_mipi_attr.hex`, `[[653, -223, 82], [-163, 844, -169], [-5,
+  -161, 678]]`, fitted to a second camera (XM530V200 + SC2336P) looking at the
+  same scene in daylight. The night file keeps the earlier, gentler `[[561, -76,
+  27], [-178, 721, -31], [-8, -26, 546]]`, under which blue leaned cyan.
+- **Saturation map** (`0x638`, 12 bytes, one per gain step), in
+  `mis4001_mipi_attr.hex`: scaled by 1.24.
+- **Gamma** (`0x828`, 160 x u16, 10-bit output; the input steps look like 64 of
+  1, 48 of 4 and 48 of 16), in `mis4001_mipi_attr.hex`: deeper blacks, lifted
+  shadows and mid-tones, slightly lower highlights. The similar tables at
+  `0x6e8`, `0x968` and `0xaa8` changed nothing visible when scaled and are left
+  alone.
 - **3D noise reduction:** the coefficient-index nibbles at `0x334` set to 0
   and the strength curve at `0x33c` halved, which removes the ghosting trails
   behind dark objects moving against a dark background.
