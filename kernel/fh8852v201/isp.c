@@ -422,6 +422,10 @@ long fh_isp_ioctl(struct fh_media_file *file, unsigned int cmd,
 		if (isp->csi_owner == file)
 			fh_input_stop(isp);
 		break;
+	case FH_ISP_PREPARE:
+		ret = isp->owner ? -EBUSY :
+		      fh_vpu_reset_input(isp->media->vpu);
+		break;
 	case FH_ISP_START:
 		ret = fh_isp_start(file);
 		break;

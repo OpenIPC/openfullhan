@@ -238,6 +238,12 @@ struct fh_bgm_result {
 #define FH_ISP_START		_IO('F', 0x23)
 #define FH_ISP_STOP		_IO('F', 0x24)
 #define FH_ISP_WAIT		_IOWR('F', 0x25, struct fh_isp_event)
+/*
+ * FH8852V201: resets the image processor to a neutral picture unless it is
+ * fresh from a reset. FH_ISP_START keeps what is written to the registers
+ * between the two. -EINVAL before FH_VPU_INPUT.
+ */
+#define FH_ISP_PREPARE		_IO('F', 0x26)
 #define FH_VPU_INPUT		_IOW('F', 0x30, struct fh_vpu_input)
 #define FH_VPU_CHANNEL		_IOWR('F', 0x31, struct fh_vpu_channel)
 #define FH_VPU_GET		_IOWR('F', 0x32, struct fh_vpu_frame)

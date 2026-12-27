@@ -91,6 +91,7 @@ long fh_vpu_ioctl(struct fh_media_file *file, unsigned int cmd,
 		  void __user *arg);
 void fh_vpu_release(struct fh_media_file *file);
 int fh_vpu_prepare(struct fh_vpu *vpu);
+int fh_vpu_reset_input(struct fh_vpu *vpu);
 int fh_vpu_resume(struct fh_vpu *vpu);
 void fh_vpu_suspend(struct fh_vpu *vpu);
 void fh_vpu_picture_end(struct fh_vpu *vpu);

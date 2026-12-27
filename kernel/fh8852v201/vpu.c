@@ -287,21 +287,42 @@ int fh_vpu_prepare(struct fh_vpu *vpu)
 	return 0;
 }
 
+static int fh_vpu_reset(struct fh_vpu *vpu)
+{
+	int ret;
+
+	if (!vpu->width)
+		return -EINVAL;
+	/* A second start has the settings of the first one lost */
+	if (vpu->prepared)
+		return 0;
+	ret = fh_isp_prepare(vpu->media->isp, vpu->width, vpu->height);
+	vpu->prepared = !ret;
+
+	return ret;
+}
+
+int fh_vpu_reset_input(struct fh_vpu *vpu)
+{
+	int ret;
+
+	mutex_lock(&vpu->lock);
+	ret = vpu->running ? -EBUSY : fh_vpu_reset(vpu);
+	mutex_unlock(&vpu->lock);
+
+	return ret;
+}
+
 int fh_vpu_resume(struct fh_vpu *vpu)
 {
 	dma_addr_t stats;
 	unsigned int c;
-	int ret = -EINVAL;
+	int ret;
 
 	mutex_lock(&vpu->lock);
-	if (!vpu->width)
+	ret = fh_vpu_reset(vpu);
+	if (ret)
 		goto unlock;
-	/* A second start has the settings of the first one lost */
-	if (!vpu->prepared) {
-		ret = fh_isp_prepare(vpu->media->isp, vpu->width, vpu->height);
-		if (ret)
-			goto unlock;
-	}
 
 	vpu_write(vpu, ISP_PKG_IDLE, ISP_PKG);
 	vpu_write(vpu, ISP_PIPE_RUN, ISP_PIPE_CTRL);
