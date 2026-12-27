@@ -35,6 +35,7 @@ EXPORT FH_SINT32 FH_SYS_Init(void)
 
 EXPORT FH_SINT32 FH_SYS_Exit(void)
 {
+	bgm_exit();
 	vpss_exit();
 	venc_exit();
 

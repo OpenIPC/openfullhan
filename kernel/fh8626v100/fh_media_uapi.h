@@ -142,6 +142,53 @@ struct fh_vpu_frame {
 	__u32 reserved;
 };
 
+/*
+ * A bitmap over the input, so in every channel: ARGB1555, lines of width * 2
+ * bytes. The top bit shows a pixel, with the alpha given. The place is that
+ * in a picture of pic_width x pic_height, stretched over the input; the
+ * bitmap is not stretched. No width turns it off. It is copied: a change to
+ * the bitmap alone shows from one picture to the next.
+ */
+struct fh_vpu_osd {
+	__u32 width;		/* even, as x and y are */
+	__u32 height;
+	__u32 x;
+	__u32 y;
+	__u32 pic_width;
+	__u32 pic_height;
+	__u32 alpha;		/* 0-255 */
+	__u32 reserved;
+	__u64 data;		/* pointer */
+};
+
+/* The mean luma of channel 0's 8x8 blocks, a byte each, as it is now */
+struct fh_vpu_mean {
+	__u32 size;		/* of the memory at data */
+	__u32 width;		/* out: in blocks */
+	__u32 height;		/* out */
+	__u32 sequence;		/* out: channel 0's */
+	__u64 data;		/* pointer */
+};
+
+/*
+ * The background model over those means, a few times a second. The height is
+ * rounded up to 8. It takes 17 bytes a block. No width stops it.
+ */
+struct fh_bgm_config {
+	__u32 width;		/* in blocks, a multiple of 8 */
+	__u32 height;
+};
+
+struct fh_bgm_result {
+	__u32 size;		/* of the memory at data, 0 for none */
+	__u32 width;		/* out */
+	__u32 height;		/* out */
+	__u32 pictures;		/* out: since the start */
+	__u32 foreground;	/* out: blocks */
+	__u32 changed;		/* out: blocks, against the last picture */
+	__u64 data;		/* pointer: 1 for a block in the foreground */
+};
+
 #define FH_MEDIA_ALLOC		_IOWR('F', 0x00, struct fh_media_buf)
 #define FH_ENC_CONFIG		_IOWR('F', 0x10, struct fh_enc_config)
 #define FH_ENC_PICTURE		_IOWR('F', 0x11, struct fh_enc_frame)
@@ -157,5 +204,9 @@ struct fh_vpu_frame {
 #define FH_VPU_CHANNEL		_IOWR('F', 0x31, struct fh_vpu_channel)
 #define FH_VPU_GET		_IOWR('F', 0x32, struct fh_vpu_frame)
 #define FH_VPU_PUT		_IOW('F', 0x33, struct fh_vpu_frame)
+#define FH_VPU_OSD		_IOW('F', 0x34, struct fh_vpu_osd)
+#define FH_VPU_MEAN		_IOWR('F', 0x35, struct fh_vpu_mean)
+#define FH_BGM_CONFIG		_IOW('F', 0x38, struct fh_bgm_config)
+#define FH_BGM_RESULT		_IOWR('F', 0x39, struct fh_bgm_result)
 
 #endif
