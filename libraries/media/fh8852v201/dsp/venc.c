@@ -511,10 +511,19 @@ static unsigned int venc_picture_type(struct venc_chn *chn)
 	    (known ? chn->background != bgm.background :
 		     chn->gop_pos >= interval)) {
 		chn->background = known ? bgm.background : 0;
+		rc_smart(&chn->rc, known);
 		return FH_VEU_IDR;
 	}
 
+	rc_smart(&chn->rc, known);
+
 	return known && chn->gop_pos % interval == 0 ? FH_VEU_KEY : 0;
+}
+
+static enum rc_type venc_rc_type(const struct fh_veu_frame *frame)
+{
+	return frame->idr == FH_VEU_IDR ? RC_IDR :
+	       frame->idr == FH_VEU_KEY ? RC_KEY : RC_P;
 }
 
 int venc_encode(unsigned int index, const struct picture *pic)
@@ -551,7 +560,7 @@ int venc_encode(unsigned int index, const struct picture *pic)
 	frame.stride = pic->stride;
 	frame.idr = venc_picture_type(chn);
 
-	qp = rc_qp(&chn->rc, frame.idr == FH_VEU_IDR);
+	qp = rc_qp(&chn->rc, venc_rc_type(&frame));
 	for (;;) {
 		frame.qp = qp;
 		if (frame.idr == FH_VEU_IDR && !frame.header_len) {
@@ -576,7 +585,7 @@ int venc_encode(unsigned int index, const struct picture *pic)
 
 	chn->want_idr = false;
 	chn->gop_pos++;
-	rc_update(&chn->rc, frame.idr == FH_VEU_IDR, qp, frame.bytes * 8);
+	rc_update(&chn->rc, venc_rc_type(&frame), qp, frame.bytes * 8);
 	venc_queue(chn, &frame, &sets, pic->time_us);
 
 unlock:

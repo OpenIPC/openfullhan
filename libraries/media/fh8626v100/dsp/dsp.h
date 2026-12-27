@@ -89,16 +89,26 @@ struct rc_config {
 	bool vbr;
 };
 
+enum rc_type { RC_P, RC_IDR, RC_KEY, RC_TYPES };
+
 struct rc {
 	struct rc_config cfg;
-	double cost[2];		/* bits at QP 0, P and I */
+	double cost[RC_TYPES];	/* bits at QP 0 */
 	double debt;		/* bits over the target */
+	/* Of a smart sequence: what its IDR pictures took beforehand */
+	bool smart;
+	double loan;
 	double qp;		/* of the P pictures */
 	bool running;
 };
 
 void rc_configure(struct rc *rc, const struct rc_config *cfg);
-int rc_qp(struct rc *rc, bool idr);
-void rc_update(struct rc *rc, bool idr, int qp, unsigned int bits);
+/*
+ * Whether the GOPs are of a key picture and P pictures, with an IDR picture
+ * now and then. Said before each picture, if ever.
+ */
+void rc_smart(struct rc *rc, bool smart);
+int rc_qp(struct rc *rc, enum rc_type type);
+void rc_update(struct rc *rc, enum rc_type type, int qp, unsigned int bits);
 
 #endif
