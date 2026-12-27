@@ -63,3 +63,24 @@ int i2c_read(uint8_t reg)
 
 	return ioctl(fd, I2C_RDWR, &xfer) == 2 ? val : -1;
 }
+
+int i2c_write16(uint16_t reg, uint8_t val)
+{
+	uint8_t buf[3] = { reg >> 8, reg, val };
+	struct i2c_msg msg = { .addr = dev, .len = 3, .buf = buf };
+	struct i2c_rdwr_ioctl_data xfer = { &msg, 1 };
+
+	return ioctl(fd, I2C_RDWR, &xfer) == 1 ? 0 : -1;
+}
+
+int i2c_read16(uint16_t reg)
+{
+	uint8_t buf[2] = { reg >> 8, reg }, val;
+	struct i2c_msg msg[2] = {
+		{ .addr = dev, .len = 2, .buf = buf },
+		{ .addr = dev, .flags = I2C_M_RD, .len = 1, .buf = &val },
+	};
+	struct i2c_rdwr_ioctl_data xfer = { msg, 2 };
+
+	return ioctl(fd, I2C_RDWR, &xfer) == 2 ? val : -1;
+}

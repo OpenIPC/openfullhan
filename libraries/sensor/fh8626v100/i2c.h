@@ -12,4 +12,8 @@ int i2c_write(uint8_t reg, uint8_t val);
 int i2c_write_all(const uint8_t (*regs)[2], unsigned int count);
 int i2c_read(uint8_t reg);		/* the value, or below 0 */
 
+/* The same with 16-bit register addresses */
+int i2c_write16(uint16_t reg, uint8_t val);
+int i2c_read16(uint16_t reg);
+
 #endif
