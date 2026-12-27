@@ -7,10 +7,14 @@ ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
 	-I../../include/fh8852v200 -I../../media/fh8626v100
 
 SENSORS := cv2003_mipi gc2053_mipi
+# With the interface of sensor.c
+TABLE_SENSORS := gc2083_mipi
 
-all: $(SENSORS:%=lib%.so)
+all: $(SENSORS:%=lib%.so) $(TABLE_SENSORS:%=lib%.so)
 
 .SECONDARY:
+$(TABLE_SENSORS:%=lib%.so): sensor.o
+
 lib%.so: %.o i2c.o $(MEDIA)/libmipi.so
 	$(CC) -shared -Wl,-soname,$@ -Wl,-z,defs $(LDFLAGS) -o $@ $^
 
