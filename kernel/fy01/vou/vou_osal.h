@@ -302,7 +302,7 @@ typedef struct {} spinlock_t;
 #define ASSERT(qualif)                                                                          \
     if ( !(qualif) ) {                                                                          \
         printe("%s(), %s:%d, assertion failed: '%s', abort\n", __FUNCTION__, __FILE__, __LINE__, #qualif ); \
-        *(volatile int*)0 = 0;                                                                  \
+        WARN_ON_ONCE(1);                                                                        \
     }
 #endif /* ASSERT */
 
@@ -311,7 +311,7 @@ typedef struct {} spinlock_t;
 #define ABORT(failMsg, ...)                                                                 \
     do {                                                                                        \
         printe("%s(), %s:%d, \"" failMsg "\", abort!\n", __FUNCTION__, __FILE__, __LINE__, ##__VA_ARGS__); \
-        *(volatile int*)0 = 0;                                                                  \
+        WARN_ON_ONCE(1);                                                                        \
     } while(0)
 
 typedef struct {

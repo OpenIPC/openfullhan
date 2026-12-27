@@ -101,7 +101,7 @@ static void show_devs(struct seq_file *m)
 		for (; n < 3; n++)
 			seq_printf(m, "%8s", "");
 		seq_printf(m, "%14s%8x%8u\n", sync_name(d, user, sizeof(user)),
-			   d->attr.bg_color, d->fps);
+			   d->attr.bg_color, d->out.frame_rate);
 	}
 }
 

@@ -99,21 +99,8 @@ static s32 on_bound_hdmi(const struct vo_file *f)
 }
 
 /*
- * Handlers. LAYER, CHN and so on return the error for an object that is not
- * there; STORE_AND and LOAD are for settings that are kept as they come.
+ * Handlers. STORE and LOAD are for settings that are kept as they come.
  */
-#define DEV(d)		struct vo_dev *d; s32 ret = on_dev(f, &d); \
-			if (ret) return ret
-#define BOUND_DEV(d)	struct vo_dev *d; \
-			s32 ret = f->bound ? on_dev(f, &d) : VO_ERR(DEV_NOT_BOUND); \
-			if (ret) return ret
-#define LAYER(l)	u32 l; s32 ret = on_layer(f, &l); if (ret) return ret
-#define BOUND_LAYER(l)	u32 l; s32 ret = on_bound_layer(f, &l); if (ret) return ret
-#define CHN(l, c)	u32 l, c; s32 ret = on_chn(f, &l, &c); if (ret) return ret
-#define BOUND_CHN(l, c)	u32 l, c; s32 ret = on_bound_chn(f, &l, &c); if (ret) return ret
-#define GFX(g)		u32 g; s32 ret = on_gfx(f, &g); if (ret) return ret
-#define BOUND_GFX(g)	u32 g; s32 ret = f->bound ? on_gfx(f, &g) : VO_ERR(LAYER_NOT_BOUND); \
-			if (ret) return ret
 #define HANDLER(name)	static s32 name(struct vo_file *f, void *arg)
 
 #define LOAD(field)	kept_copy(arg, &(field), sizeof(field))
@@ -154,7 +141,11 @@ HANDLER(do_bind)
 
 HANDLER(dev_set_attr)
 {
-	BOUND_DEV(d);
+	struct vo_dev *d;
+	s32 ret = f->bound ? on_dev(f, &d) : VO_ERR(DEV_NOT_BOUND);
+
+	if (ret)
+		return ret;
 
 	STORE(d->user_attr);
 	if (f->configured)
@@ -166,35 +157,55 @@ HANDLER(dev_set_attr)
 
 HANDLER(dev_get_attr)
 {
-	DEV(d);
+	struct vo_dev *d;
+	s32 ret = on_dev(f, &d);
+
+	if (ret)
+		return ret;
 
 	return LOAD(d->user_attr);
 }
 
 HANDLER(dev_set_fps)
 {
-	BOUND_DEV(d);
+	struct vo_dev *d;
+	s32 ret = f->bound ? on_dev(f, &d) : VO_ERR(DEV_NOT_BOUND);
+
+	if (ret)
+		return ret;
 
 	return vo_dev_set_fps(d->id, *(u32 *)arg);
 }
 
 HANDLER(dev_get_fps)
 {
-	DEV(d);
+	struct vo_dev *d;
+	s32 ret = on_dev(f, &d);
+
+	if (ret)
+		return ret;
 
 	return LOAD(d->fps_set);
 }
 
 HANDLER(dev_set_vtth)
 {
-	BOUND_DEV(d);
+	struct vo_dev *d;
+	s32 ret = f->bound ? on_dev(f, &d) : VO_ERR(DEV_NOT_BOUND);
+
+	if (ret)
+		return ret;
 
 	return STORE(d->vtth);
 }
 
 HANDLER(dev_get_vtth)
 {
-	DEV(d);
+	struct vo_dev *d;
+	s32 ret = on_dev(f, &d);
+
+	if (ret)
+		return ret;
 
 	return LOAD(d->vtth);
 }
@@ -218,7 +229,6 @@ HANDLER(dev_disable)
 	if (on_dev(f, &d) || READ_ONCE(d->owner) != f)
 		return 0;
 	ret = vo_dev_off(d->id);
-	memset(&d->user_attr, 0, sizeof(d->user_attr));
 	f->configured = false;
 	return ret;
 }
@@ -227,7 +237,11 @@ HANDLER(dev_disable)
 HANDLER(dev_plug_status)
 {
 	u32 *a = arg;
-	DEV(d);
+	struct vo_dev *d;
+	s32 ret = on_dev(f, &d);
+
+	if (ret)
+		return ret;
 
 	if (a[0] != VO_INTF_CVBS && a[0] != VO_INTF_VGA)
 		return VO_ERR(NOT_SUPPORT);
@@ -237,7 +251,11 @@ HANDLER(dev_plug_status)
 
 HANDLER(dev_test)
 {
-	BOUND_DEV(d);
+	struct vo_dev *d;
+	s32 ret = f->bound ? on_dev(f, &d) : VO_ERR(DEV_NOT_BOUND);
+
+	if (ret)
+		return ret;
 
 	if (READ_ONCE(d->enabled) && READ_ONCE(d->owner) != f)
 		return VO_ERR(DEV_ENABLED);
@@ -342,7 +360,11 @@ HANDLER(y2r_get)
 
 HANDLER(layer_set_attr)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	STORE(vo_layers[l].user_attr);
 	if (f->configured)
@@ -354,7 +376,11 @@ HANDLER(layer_set_attr)
 
 HANDLER(layer_get_attr)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].user_attr);
 }
@@ -383,14 +409,24 @@ HANDLER(layer_disable)
 /* Kept only, and for layer 0 only: canvases are never compressed here */
 HANDLER(layer_set_compress)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
 
-	return l ? 0 : STORE(vo_layers[l].compress);
+	if (ret)
+		return ret;
+
+	if (!l)
+		WRITE_ONCE(vo_layers[l].compress, !!*(u32 *)arg);
+	return 0;
 }
 
 HANDLER(layer_get_compress)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].compress);
 }
@@ -408,70 +444,110 @@ HANDLER(layer_set_part)
 
 HANDLER(layer_get_part)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].part);
 }
 
 HANDLER(layer_set_priority)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return STORE(vo_layers[l].priority);
 }
 
 HANDLER(layer_get_priority)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].priority);
 }
 
 HANDLER(layer_set_toleration)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return STORE(vo_layers[l].toleration);
 }
 
 HANDLER(layer_get_toleration)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].toleration);
 }
 
 HANDLER(layer_set_csc)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return STORE(vo_layers[l].csc);
 }
 
 HANDLER(layer_get_csc)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].csc);
 }
 
 HANDLER(layer_set_depth)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return vo_layer_depth(l, *(u32 *)arg);
 }
 
 HANDLER(layer_get_depth)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].depth);
 }
 
 HANDLER(layer_begin)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	f->begun = true;
 	return vo_layer_begin(l);
@@ -479,7 +555,11 @@ HANDLER(layer_begin)
 
 HANDLER(layer_end)
 {
-	BOUND_LAYER(l);
+	u32 l;
+	s32 ret = on_bound_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	return f->begun ? vo_layer_end(l) : VO_ERR(NO_BEGIN);
 }
@@ -500,7 +580,11 @@ static void hide_kernel(struct video_frame_info *f)
 HANDLER(layer_get_frame)
 {
 	struct vo_frame_arg *a = arg;
-	LAYER(l);
+	u32 l;
+	s32 ret = on_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	if (vo_layers[l].part)
 		return VO_ERR(NOT_PERM);
@@ -515,7 +599,11 @@ HANDLER(layer_get_frame)
 HANDLER(layer_put_frame)
 {
 	struct video_frame_info *v = arg;
-	LAYER(l);
+	u32 l;
+	s32 ret = on_layer(f, &l);
+
+	if (ret)
+		return ret;
 
 	if (vo_layers[l].part)
 		return VO_ERR(NOT_PERM);
@@ -528,7 +616,11 @@ HANDLER(layer_put_frame)
 
 HANDLER(chn_set_attr)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	if (f->configured)
 		return STORE(vo_layers[l].chn[c].attr);
@@ -539,21 +631,33 @@ HANDLER(chn_set_attr)
 
 HANDLER(chn_get_attr)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].chn[c].attr);
 }
 
 HANDLER(chn_set_param)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_set_param(l, c, arg);
 }
 
 HANDLER(chn_get_param)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].chn[c].param);
 }
@@ -616,49 +720,77 @@ HANDLER(chn_hide)
 
 HANDLER(chn_pause)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_pause(l, c, VO_PAUSE);
 }
 
 HANDLER(chn_resume)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_pause(l, c, VO_RESUME);
 }
 
 HANDLER(chn_step)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_pause(l, c, VO_STEP);
 }
 
 HANDLER(chn_refresh)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_refresh(l, c);
 }
 
 HANDLER(chn_clear)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_clear(l, c);
 }
 
 HANDLER(chn_fill)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_fill(l, c, *(u32 *)arg);
 }
 
 HANDLER(chn_query)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_query(l, c, arg);
 }
@@ -666,7 +798,11 @@ HANDLER(chn_query)
 HANDLER(chn_get_frame)
 {
 	struct vo_frame_arg *a = arg;
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	ret = vo_queue_hold(&vo_layers[l].chn[c].q, VO_SHOWN, &a->f,
 			    vo_layer_dev(l)->id << 16 | l << 8 | c, a->ms);
@@ -676,7 +812,11 @@ HANDLER(chn_get_frame)
 
 HANDLER(chn_put_frame)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_queue_unhold(&vo_layers[l].chn[c].q, arg);
 }
@@ -684,7 +824,11 @@ HANDLER(chn_put_frame)
 HANDLER(chn_get_buffer)
 {
 	struct vo_frame_arg *a = arg;
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	ret = vo_canvas_get(VB_UID_MPI, l, c, &a->f, a->ms);
 	hide_kernel(&a->f);
@@ -693,14 +837,22 @@ HANDLER(chn_get_buffer)
 
 HANDLER(chn_put_buffer)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_canvas_put(VB_UID_MPI, l, c, arg);
 }
 
 HANDLER(chn_set_pos)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_set_pos(l, c, arg);
 }
@@ -708,7 +860,11 @@ HANDLER(chn_set_pos)
 HANDLER(chn_get_pos)
 {
 	const struct vo_point *p;
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	p = &vo_layers[l].chn[c].pos;
 	*(struct vo_point *)arg = p->x < 0 ? (struct vo_point){} : *p;
@@ -717,14 +873,22 @@ HANDLER(chn_get_pos)
 
 HANDLER(chn_set_fps)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_set_fps(l, c, *(s32 *)arg);
 }
 
 HANDLER(chn_get_fps)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].chn[c].fps);
 }
@@ -732,7 +896,11 @@ HANDLER(chn_get_fps)
 /* Molchip's answer. The SDK's own programs do not use it. */
 HANDLER(chn_get_pts)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	*(u64 *)arg = 12345678;
 	return 0;
@@ -740,21 +908,33 @@ HANDLER(chn_get_pts)
 
 HANDLER(chn_set_threshold)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return STORE(vo_layers[l].chn[c].threshold);
 }
 
 HANDLER(chn_get_threshold)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].chn[c].threshold);
 }
 
 HANDLER(chn_set_zoom)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	STORE(vo_layers[l].chn[c].zoom);
 	return vo_chn_set_zoom(l, c, arg);
@@ -762,35 +942,55 @@ HANDLER(chn_set_zoom)
 
 HANDLER(chn_get_zoom)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].chn[c].zoom);
 }
 
 HANDLER(chn_set_border)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_set_border(l, c, arg);
 }
 
 HANDLER(chn_get_border)
 {
-	CHN(l, c);
+	u32 l, c;
+	s32 ret = on_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].chn[c].border);
 }
 
 HANDLER(chn_set_cm)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return vo_chn_set_cm(l, c, arg);
 }
 
 HANDLER(chn_get_cm)
 {
-	BOUND_CHN(l, c);
+	u32 l, c;
+	s32 ret = on_bound_chn(f, &l, &c);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_layers[l].chn[c].cm);
 }
@@ -799,14 +999,22 @@ HANDLER(chn_get_cm)
 
 HANDLER(gfx_enable)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	return vo_gfx_onoff(g, true, f);
 }
 
 HANDLER(gfx_disable)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	if (READ_ONCE(vo_gfxs[g].owner) != f)
 		return 0;
@@ -815,7 +1023,11 @@ HANDLER(gfx_disable)
 
 HANDLER(gfx_bind)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	if (*(u32 *)arg >= VO_DEVS)
 		return VO_ERR(DEVID);
@@ -824,49 +1036,77 @@ HANDLER(gfx_bind)
 
 HANDLER(gfx_show)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	return vo_gfx_show(g, true);
 }
 
 HANDLER(gfx_hide)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	return vo_gfx_show(g, false);
 }
 
 HANDLER(gfx_set_pos)
 {
-	BOUND_GFX(g);
+	u32 g;
+	s32 ret = f->bound ? on_gfx(f, &g) : VO_ERR(LAYER_NOT_BOUND);
+
+	if (ret)
+		return ret;
 
 	return vo_gfx_set_pos(g, arg);
 }
 
 HANDLER(gfx_set_size)
 {
-	BOUND_GFX(g);
+	u32 g;
+	s32 ret = f->bound ? on_gfx(f, &g) : VO_ERR(LAYER_NOT_BOUND);
+
+	if (ret)
+		return ret;
 
 	return vo_gfx_set_size(g, arg);
 }
 
 HANDLER(gfx_set_alpha)
 {
-	BOUND_GFX(g);
+	u32 g;
+	s32 ret = f->bound ? on_gfx(f, &g) : VO_ERR(LAYER_NOT_BOUND);
+
+	if (ret)
+		return ret;
 
 	return READ_ONCE(vo_gfxs[g].enabled) ? vo_gfx_set_alpha(g, arg) : 0;
 }
 
 HANDLER(gfx_set_csc)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	return STORE(vo_gfxs[g].csc);
 }
 
 HANDLER(gfx_get_csc)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	return LOAD(vo_gfxs[g].csc);
 }
@@ -874,7 +1114,11 @@ HANDLER(gfx_get_csc)
 HANDLER(gfx_update)
 {
 	struct vo_frame_arg *a = arg;
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	return READ_ONCE(vo_gfxs[g].enabled) ? vo_gfx_update(g, &a->f, a->ms) : 0;
 }
@@ -882,7 +1126,11 @@ HANDLER(gfx_update)
 HANDLER(gfx_get_frame)
 {
 	struct vo_frame_arg *a = arg;
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	ret = vo_queue_hold(&vo_gfxs[g].q, VO_SHOWN, &a->f,
 			    VO_IS_GFX | g << 28 | (g & 1) << 16, a->ms);
@@ -892,7 +1140,11 @@ HANDLER(gfx_get_frame)
 
 HANDLER(gfx_put_frame)
 {
-	GFX(g);
+	u32 g;
+	s32 ret = on_gfx(f, &g);
+
+	if (ret)
+		return ret;
 
 	return vo_queue_unhold(&vo_gfxs[g].q, arg);
 }
@@ -1009,7 +1261,6 @@ static const struct vo_ioctl {
 	s32 (*undo)(struct vo_file *f, void *arg);
 } vo_ioctls[] = {
 	{ 0x40044f00, IN, do_bind },
-	{ 0x4f01, 0, do_nothing },
 	{ 0x4f02, 0, dev_enable },
 	{ 0x4f03, 0, dev_disable },
 	{ 0x40404f04, IN, dev_set_attr },
@@ -1167,7 +1418,7 @@ static long vo_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 
 static int vo_open(struct inode *inode, struct file *file)
 {
-	file->private_data = kzalloc(sizeof(struct vo_file), GFP_KERNEL);
+	file->private_data = kzalloc_obj(struct vo_file);
 	return file->private_data ? 0 : -ENOMEM;
 }
 
@@ -1293,16 +1544,17 @@ static int ex_gfx_check(u32 dev, u32 gfx, u32 *ntsc)
 
 /* What CMPI_GetModuleFuncById(FY_ID_VOU) points to; vppu and fb know the order */
 static struct vo_export_funcs {
-	int (*get_frame_timeout)(u32, u32, u32, struct video_frame_info *, s32);
-	int (*get_frame)(u32, u32, u32, struct video_frame_info *, s32);
-	int (*put_frame)(u32, u32, u32, const struct video_frame_info *);
-	int (*gfx_enable)(u32, u32, u32);
-	int (*gfx_show)(u32, u32, u32);
-	int (*gfx_pos)(u32, u32, const struct vo_point *);
-	int (*gfx_alpha)(u32, u32, const struct vo_gfx_alpha *);
-	int (*gfx_update)(u32, u32, const struct video_frame_info *, s32);
-	int (*gfx_size)(u32, u32, const struct vo_size *);
-	int (*gfx_check)(u32, u32, u32 *);
+	int (*get_frame_timeout)(u32 user, u32 layer, u32 chn,
+				 struct video_frame_info *v, s32 ms);
+	int (*get_frame)(u32 user, u32 layer, u32 chn, struct video_frame_info *v, s32 ms);
+	int (*put_frame)(u32 user, u32 layer, u32 chn, const struct video_frame_info *v);
+	int (*gfx_enable)(u32 dev, u32 gfx, u32 on);
+	int (*gfx_show)(u32 dev, u32 gfx, u32 on);
+	int (*gfx_pos)(u32 dev, u32 gfx, const struct vo_point *p);
+	int (*gfx_alpha)(u32 dev, u32 gfx, const struct vo_gfx_alpha *a);
+	int (*gfx_update)(u32 dev, u32 gfx, const struct video_frame_info *v, s32 ms);
+	int (*gfx_size)(u32 dev, u32 gfx, const struct vo_size *size);
+	int (*gfx_check)(u32 dev, u32 gfx, u32 *ntsc);
 } vo_funcs = {
 	ex_canvas_get, ex_canvas_get, ex_canvas_put, ex_gfx_enable, ex_gfx_show,
 	ex_gfx_pos, ex_gfx_alpha, ex_gfx_update, ex_gfx_size, ex_gfx_check,

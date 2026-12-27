@@ -1019,11 +1019,16 @@ static s32 hw_start(void)
 	return ret;
 }
 
+/* The low-level driver's test pictures: one after loading, before the MPP */
 bool vo_test_begin(void)
 {
+	static bool tested;
+
 	mutex_lock(&vo_start_lock);
-	if (!vo_started)
+	if (!vo_started && !tested) {
+		tested = true;
 		return true;
+	}
 	mutex_unlock(&vo_start_lock);
 	return false;
 }
@@ -1128,13 +1133,12 @@ s32 vo_dev_on(u32 dev, const void *owner)
 	u32 i;
 
 	mutex_lock(&d->lock);
-	if (!d->configured) {
+	if (!d->configured)
 		ret = VO_ERR(DEV_NOT_CONFIG);
-	} else if (d->enabled) {
+	else if (d->enabled)
 		ret = VO_ERR(DEV_ENABLED);
-	} else if (!vo_has_error(dev)) {
+	else if (!vo_has_error(dev))
 		ret = dev_start_locked(d);
-	}
 	if (ret)
 		goto out;
 
@@ -1205,6 +1209,8 @@ s32 vo_dev_off(u32 dev)
 		d->hdmi_on = false;
 		d->owner = NULL;
 		dev_reclaim(d);
+		/* Switching off resets the hardware */
+		WRITE_ONCE(vo_error[dev], false);
 	}
 	d->configured = false;
 	mutex_unlock(&d->lock);
@@ -1379,16 +1385,19 @@ s32 vo_layer_depth(u32 layer, u32 depth)
 	struct vo_dev *d = vo_layer_dev(layer);
 	s32 ret = 0;
 
-	if (!depth || depth > min_t(u32, vo_depth_max, VO_DEPTH_LIMIT))
-		return VO_ERR(PARAM);
 	mutex_lock(&d->lock);
 	if (vo_layers[layer].enabled)
 		ret = VO_ERR(NOT_PERM);
+	else if (!depth || depth > min_t(u32, vo_depth_max, VO_DEPTH_LIMIT))
+		ret = VO_ERR(PARAM);
 	else
 		vo_layers[layer].depth = depth;
 	mutex_unlock(&d->lock);
 	return ret;
 }
+
+static s32 chn_on_locked(struct vo_dev *d, u32 layer, u32 chn);
+static void chn_off_locked(struct vo_dev *d, u32 layer, u32 chn);
 
 s32 vo_layer_on(u32 layer, const void *owner)
 {
@@ -1400,6 +1409,7 @@ s32 vo_layer_on(u32 layer, const void *owner)
 	struct vo_dev *d = vo_layer_dev(layer);
 	struct vo_layer *l = &vo_layers[layer];
 	s32 ret = 0;
+	u32 i;
 
 	mutex_lock(&d->lock);
 	if (!l->configured) {
@@ -1444,12 +1454,20 @@ s32 vo_layer_on(u32 layer, const void *owner)
 		goto out;
 	}
 	l->owner = owner;
+	for (i = 0; i < VO_CHNS; i++) {
+		if (!l->chn[i].owner)
+			continue;
+		if (chn_on_locked(d, layer, i)) {
+			l->chn[i].owner = NULL;
+			FY_LOG(FY_LOG_ERR, FY_ID_VOU,
+			       "layer %u channel %u: cannot come on\n", layer, i);
+		}
+	}
 out:
 	mutex_unlock(&d->lock);
 	return ret;
 }
 
-static void chn_off_locked(struct vo_dev *d, u32 layer, u32 chn);
 
 s32 vo_layer_off(u32 layer)
 {
@@ -1459,7 +1477,7 @@ s32 vo_layer_off(u32 layer)
 
 	mutex_lock(&d->lock);
 	if (l->enabled) {
-		/* Their memory goes with the layer */
+		/* Their memory goes with the layer; they come back with it */
 		for (i = 0; i < VO_CHNS; i++)
 			chn_off_locked(d, layer, i);
 		if (l->block_on)
@@ -1504,7 +1522,10 @@ s32 vo_layer_end(u32 layer)
 		l->chn[i].pending = false;
 	ret = blocks_update(d, layer);
 	mutex_unlock(&d->lock);
-	return ret;
+	if (ret)
+		FY_LOG(FY_LOG_ERR, FY_ID_VOU,
+		       "layer %u: not all channels fit on the screen (%x)\n", layer, ret);
+	return 0;
 }
 
 /* ---- channels ---- */
@@ -1527,37 +1548,21 @@ s32 vo_chn_config(u32 layer, u32 chn, const struct vo_chn_attr *a)
 	return ret;
 }
 
-s32 vo_chn_on(u32 layer, u32 chn, const void *owner)
+static s32 chn_on_locked(struct vo_dev *d, u32 layer, u32 chn)
 {
-	struct vo_dev *d = vo_layer_dev(layer);
 	struct vo_layer *l = &vo_layers[layer];
 	struct vo_chn *c = &l->chn[chn];
-	s32 ret = 0;
+	s32 ret;
 
-	if (vo_has_error(d->id))
-		return 0;
-	mutex_lock(&d->lock);
-	if (c->enabled) {
-		ret = c->owner == owner ? 0 : VO_ERR(CHN_NOT_DISABLE);
-		goto out;
-	}
-	if (!l->enabled) {
-		ret = VO_ERR(NOT_ENABLE);
-		goto out;
-	}
-	if (l->part && chn >= (layer ? 1 : VO_HW_CHNS)) {
-		ret = VO_ERR(CHNID);
-		goto out;
-	}
+	if (l->part && chn >= (layer ? 1 : VO_HW_CHNS))
+		return VO_ERR(CHNID);
 	if (!rect_fits(&c->rect) || !c->rect.w || !c->rect.h ||
 	    (!l->part && (c->rect.x + c->rect.w > l->attr.image.w ||
-			  c->rect.y + c->rect.h > l->attr.image.h))) {
-		ret = VO_ERR(RECT);
-		goto out;
-	}
+			  c->rect.y + c->rect.h > l->attr.image.h)))
+		return VO_ERR(RECT);
 	ret = vo_queue_open(&c->q, l->depth, c->fps);
 	if (ret)
-		goto out;
+		return ret;
 	/* It then has no canvases, but SendFrame does not need them */
 	if (vo_canvas_open(layer, chn))
 		FY_LOG(FY_LOG_ERR, FY_ID_VOU, "layer %u channel %u: no canvas\n", layer, chn);
@@ -1565,17 +1570,35 @@ s32 vo_chn_on(u32 layer, u32 chn, const void *owner)
 	c->enabled = c->shown = true;
 	c->paused = c->step = false;
 	c->pending = l->begun && l->part;
-	c->owner = owner;
 	c->redraw = !l->part;
 	l->chn_cnt++;
-	if (!c->pending) {
-		ret = blocks_update(d, layer);
-		if (l->part && d->enabled && c->block == VO_NO_BLOCK)
-			chn_off_locked(d, layer, chn);
-		else
-			ret = 0;
-	}
-out:
+	if (c->pending)
+		return 0;
+	/* Like Molchip's, no error: it shows when there is room for it */
+	ret = blocks_update(d, layer);
+	if (l->part && d->enabled && c->block == VO_NO_BLOCK)
+		FY_LOG(FY_LOG_ERR, FY_ID_VOU,
+		       "layer %u channel %u: no place on the screen (%x)\n",
+		       layer, chn, ret);
+	return 0;
+}
+
+/* Before its layer is on, a channel is only noted; it comes on with the layer */
+s32 vo_chn_on(u32 layer, u32 chn, const void *owner)
+{
+	struct vo_dev *d = vo_layer_dev(layer);
+	struct vo_chn *c = &vo_layers[layer].chn[chn];
+	s32 ret = 0;
+
+	if (vo_has_error(d->id))
+		return 0;
+	mutex_lock(&d->lock);
+	if (c->owner && c->owner != owner)
+		ret = VO_ERR(CHN_NOT_DISABLE);
+	else if (!c->enabled && vo_layers[layer].enabled)
+		ret = chn_on_locked(d, layer, chn);
+	if (!ret)
+		c->owner = owner;
 	mutex_unlock(&d->lock);
 	return ret;
 }
@@ -1588,7 +1611,6 @@ static void chn_off_locked(struct vo_dev *d, u32 layer, u32 chn)
 	if (!c->enabled)
 		return;
 	c->enabled = c->shown = c->paused = c->step = c->pending = false;
-	c->owner = NULL;
 	chn_block_off(d, c);
 	vo_queue_close(&c->q);
 	if (l->part && !vo_queue_wait_off(&c->q))
@@ -1608,6 +1630,7 @@ s32 vo_chn_off(u32 layer, u32 chn)
 
 	mutex_lock(&d->lock);
 	chn_off_locked(d, layer, chn);
+	vo_layers[layer].chn[chn].owner = NULL;
 	mutex_unlock(&d->lock);
 	return 0;
 }
@@ -1758,6 +1781,12 @@ s32 vo_chn_set_pos(u32 layer, u32 chn, const struct vo_point *p)
 	if (layer != 2)
 		return 0;
 	mutex_lock(&d->lock);
+	if (!vo_layers[layer].part) {
+		/* The rectangle is in the canvas then, not on the screen */
+		c->pos = *p;
+		mutex_unlock(&d->lock);
+		return 0;
+	}
 	r = c->rect;
 	r.x = p->x & ~1;
 	r.y = p->y & ~1;
@@ -1794,7 +1823,7 @@ s32 vo_chn_refresh(u32 layer, u32 chn)
 	struct vo_chn *c = &vo_layers[layer].chn[chn];
 	s32 ret = VO_ERR(NOT_ENABLE);
 
-	if (layer && chn && vo_layers[layer].part)
+	if (chn >= (layer ? 1 : VO_HW_CHNS) && vo_layers[layer].part)
 		return VO_ERR(CHNID);
 	mutex_lock(&d->lock);
 	if (c->enabled && !vo_layers[layer].part) {

@@ -143,6 +143,8 @@ static ssize_t debugfs_vou_write(struct file *file, const char __user *buf, size
 	}
 	if (copy_from_user(cmd, buf, size))
 		return -EFAULT;
+	if (cmd[0] != 'r' && cmd[0] != 't' && cmd[0] != '4')
+		return -EINVAL;
 	if (!vo_test_begin())
 		return -EBUSY;
 	if (cmd[0] == 'r') {
