@@ -38,17 +38,20 @@
 #define J_ROOM2		0x25c
 #define J_ROW_QP	0x268
 #define J_TARGET	0x26c
+#define J_REFRESH	0x214
 #define J_REORDER	0x270
 #define J_CTU_ROWS	0x274
 #define J_H264_STREAM	0x360
 #define J_H264_COUNT	0x384	/* POC, frame_num */
 #define J_H264_SLICE	0x388
+#define J_H265_384	0x384
 #define J_H265_CTUS	0x304
 #define J_H265_LAST	0x30c
 #define J_H265_LAST2	0x310
 #define J_H265_354	0x354
 #define J_H265_POC	0x3a0	/* and the type of the NAL unit */
 #define J_H265_SLICE	0x3a4
+#define J_H265_3A8	0x3a8
 
 #define PIC_REF		BIT(0)
 #define PIC_H264	BIT(1)
@@ -112,10 +115,13 @@ static u32 kib_up(u32 v)
  * Mode 2 keeps two pictures. There is room for two in the plane and 8 rows
  * more, so the first level's picture is at one end, and what is left is a ring
  * for the second level. The next one of the first level goes to the other end.
+ *
+ * Smart channels have the ring in the first plane and the last I picture in the
+ * second one.
  */
-void veu_layout(struct veu_layout *l, u32 w, u32 h, u32 mode, u32 buf_size)
+void veu_layout(struct veu_layout *l, u32 w, u32 h, bool two_planes, u32 buf_size)
 {
-	u32 planes = mode == 2 ? 2 : 1, luma, chroma, ctus, at = 0;
+	u32 planes = two_planes ? 2 : 1, luma, chroma, ctus, at = 0;
 
 	w = ALIGN(w, 16);
 	h = ALIGN(h, 16);
@@ -134,7 +140,8 @@ void veu_layout(struct veu_layout *l, u32 w, u32 h, u32 mode, u32 buf_size)
 	at += (planes + 1) * l->bitmap_size;
 	l->ctu_table = at;
 	at += kib_up(ctus * 0xb0);
-	/* Molchip's maps of the background and of the regions; not used here */
+	/* Five for the background model; Molchip's has one for the regions, too */
+	l->maps = at;
 	at += 6 * kib_up(ctus * 16);
 	l->stream = at;
 	l->size = at + buf_size;
@@ -159,7 +166,7 @@ static void at_plane(const struct veu_layout *l, struct veu_place *p, u32 i, boo
 static void second_level(struct veu_chn *c, struct veu_place *p)
 {
 	const struct veu_layout *l = &c->layout;
-	u32 mb_luma = kib_up(ALIGN(c->mem_w, 16) * ALIGN(c->mem_h, 16));
+	u32 mb_luma = kib_up(c->mem_w * c->mem_h);
 	bool behind = c->base.luma == l->luma[0];
 
 	p->luma = behind ? l->luma[0] + mb_luma : l->luma[0];
@@ -170,12 +177,45 @@ static void second_level(struct veu_chn *c, struct veu_place *p)
 		p->bitmap--;
 }
 
-void veu_order(struct veu_chn *c, bool intra, struct veu_order *o)
+static void order_smart(const struct veu_chn *c, enum vrc_type type, struct veu_order *o)
 {
+	const struct veu_layout *l = &c->layout;
+
+	*o = (struct veu_order) { .is_ref = true, .base = true };
+	if (type == VRC_I) {
+		o->intra = true;
+		at_plane(l, &o->self, 1, false);
+		at_plane(l, &o->ref, 0, true);
+		return;
+	}
+	o->n = c->n;
+	at_plane(l, &o->self, 0, true);
+	at_plane(l, &o->ref2, 1, false);
+	if (type == VRC_REFRESH) {
+		o->refresh = true;
+		o->ref_type = 1;
+		o->ref = o->ref2;
+		return;
+	}
+	o->ref_type = 2;
+	o->self.y = rows(c) * c->m % (rows(c) + 8);
+	o->self.bitmap = c->m % 2;
+	o->ref = c->last;
+	/* The first one after an I picture has only that */
+	o->two = c->last.luma != o->ref2.luma;
+}
+
+void veu_order(struct veu_chn *c, enum vrc_type type, struct veu_order *o)
+{
+	bool intra = type == VRC_I;
 	u32 n = c->ref.mode ? c->ref.n : 1, m = c->ref.mode == 2 ? c->ref.m : n;
 	bool two = c->ref.mode == 2;
 	u32 pos = c->n % n;
 
+	if (c->smart) {
+		order_smart(c, type, o);
+		return;
+	}
 	*o = (struct veu_order) { .intra = intra, .is_ref = true };
 	if (intra) {
 		o->base = true;
@@ -221,7 +261,10 @@ void veu_order_done(struct veu_chn *c, const struct veu_order *o)
 		c->n = 0;
 		c->frame_num = 0;
 	}
+	if (o->intra || o->refresh)
+		c->m = 0;
 	c->n++;
+	c->m++;
 	if (!o->is_ref)
 		return;
 	c->frame_num++;
@@ -247,6 +290,11 @@ void veu_order_done(struct veu_chn *c, const struct veu_order *o)
 #define EL_NO_SKIP	(2u << 16)
 #define EL_MOVING	(0xa0u << 8)
 #define EL_REFRESH	(0x40u << 16)
+/* By the classes of a smart channel */
+#define EL_SMART	(0x18u << 8)
+#define EL_NEW		(1u << 16)
+#define EL_KNOWN	(3u << 16)
+#define EL_STILL	(0x40u << 8)
 
 /*
  * The hardware knows regions 1 to 7, a block has the highest one that it is in.
@@ -308,14 +356,48 @@ static bool in_refresh(const struct veu_chn *c, const struct veu_order *o, u32 r
 	return row >= turn * band && row < (turn + 1) * band;
 }
 
+/*
+ * The second word of an element of a smart channel, from its class in this
+ * picture and in the one before
+ */
+static u32 smart_word(const struct veu_order *o, u32 qp, u32 now, u32 before)
+{
+	bool moved = before >= 5, moves = now >= 5;
+	u32 v = EL_SMART;
+
+	if (o->intra)
+		return v | EL_KNOWN | qp;
+	v |= veu_smart_qp(qp, now);
+	if (!moved && !moves)
+		v |= EL_STILL;
+	if (o->refresh)
+		return v | EL_KNOWN;
+	return v | (moved ? EL_NEW | EL_MOVING : EL_KNOWN);
+}
+
+static void smart_record(const struct veu_chn *c, const struct veu_order *o, u32 qp,
+			 u32 col, u32 row, u32 more, u32 rec[CTU_WORDS])
+{
+	u8 now[21], before[21];
+	u32 i;
+
+	veu_smart_classes(c, c->buf->classes[c->map_now], col, row, now);
+	veu_smart_classes(c, c->buf->classes[c->map_now ^ 1], col, row, before);
+	rec[2] = smart_word(o, qp, now[20], before[20]) | more;
+	for (i = 0; i < 4; i++)
+		rec[5 + i * 2] = smart_word(o, qp, now[16 + i], before[16 + i]) | more;
+	for (i = 0; i < 16; i++)
+		rec[13 + i * 2] = smart_word(o, qp, now[i], before[i]) | more;
+}
+
 /* Returns the rows of the table if its records differ, else 0 */
 static u32 write_ctu_table(struct veu_chn *c, const struct veu_order *o, u32 qp)
 {
-	void __iomem *table = c->mem.virt + c->layout.ctu_table;
+	void __iomem *table = c->mem->virt + c->layout.ctu_table;
 	u32 cols = veu_ctu_cols(c->cur_w), ctu_rows = DIV_ROUND_UP(c->cur_h, 64);
-	bool roi = roi_any(c), special = roi || c->refresh.enable;
+	bool roi = roi_any(c), special = roi || c->refresh.enable || c->smart;
 	u32 key = BIT(31) | o->intra << 8 | qp;
-	u32 first = o->intra ? 0 : EL_P;
+	u32 first = o->intra || o->refresh ? 0 : EL_P;
 	u32 second = EL_COMMON | qp;
 	u32 rec[CTU_WORDS], row, col, x, y, i;
 	u32 r16[16], r32[4], r64;
@@ -352,6 +434,8 @@ static u32 write_ctu_table(struct veu_chn *c, const struct veu_order *o, u32 qp)
 				rec[12 + i * 2] = first | r16[i] << EL_ROI;
 				rec[13 + i * 2] = word1;
 			}
+			if (c->smart)
+				smart_record(c, o, qp, col, row, word1 & EL_REFRESH, rec);
 			memcpy_toio(table, rec, sizeof(rec));
 			table += sizeof(rec);
 		}
@@ -399,12 +483,42 @@ static u32 rel(struct window *w, u32 phys)
 static void set_place(u32 *job, u32 at, const struct veu_chn *c,
 		      const struct veu_place *p, struct window *w)
 {
-	u32 mem = c->mem.phys;
+	u32 mem = c->mem->phys;
 
 	set(job, at, rel(w, mem + p->luma));
 	set(job, at + 4, rel(w, mem + p->chroma));
 	set(job, at + 8, p->y << 10 | (rows(c) + (p->ring ? 8 : 0) - 1));
 	set(job, at + 0x14, rel(w, mem + c->layout.bitmaps + p->bitmap * c->layout.bitmap_size));
+}
+
+static void set_smart(u32 *job, const struct veu_chn *c, const struct veu_order *o)
+{
+	bool h264 = c->attr.codec == VEU_CODEC_H264;
+
+	if (o->refresh)
+		set(job, J_REFRESH, BIT(20));
+	if (o->two || o->refresh)
+		set(job, J_REF_LIST, 0x210);
+	if (o->two || (o->refresh && !h264))
+		set(job, J_REFS, BIT(4));
+	/* Molchip's sets this one for both codecs */
+	job[J_H265_SLICE / 4] |= BIT(10);
+	if (h264) {
+		job[J_H264_SLICE / 4] |= BIT(9);
+		/* The slice's first reference is the long-term picture 0 */
+		if (o->refresh) {
+			job[J_H264_SLICE / 4] |= BIT(4);
+			set(job, J_REORDER, 2 << 2 | 1);
+		}
+		return;
+	}
+	if (o->two || o->refresh) {
+		set(job, J_H265_384, BIT(9));
+		job[J_H265_3A8 / 4] |= BIT(16);
+	} else if (!o->intra) {
+		/* One reference, where the PPS says two */
+		job[J_H265_SLICE / 4] |= BIT(0);
+	}
 }
 
 static void set_h264(u32 *job, const struct veu_chn *c, const struct veu_order *o,
@@ -468,10 +582,10 @@ int veu_job(struct veu_chn *c, const struct veu_pic *pic, const struct veu_order
 	}
 
 	stream = c->strm_mem->phys + c->strm.off + strm_off;
-	win.base = min3(pic->luma, pic->chroma, c->mem.phys);
+	win.base = min3(pic->luma, pic->chroma, c->mem->phys);
 	win.base = min(win.base, stream);
 	if (h264)
-		win.base = min(win.base, veu_common.mem.phys);
+		win.base = min(win.base, veu_common.mem->phys);
 	win.base >>= 10;
 	set(job, J_BASE, win.base);
 
@@ -493,9 +607,9 @@ int veu_job(struct veu_chn *c, const struct veu_pic *pic, const struct veu_order
 	set(job, J_IN_CHROMA, rel(&win, pic->chroma));
 	set(job, J_IN_ROWS, rows(c) - 1);
 	set_place(job, J_REF0, c, &o->ref, &win);
-	set_place(job, J_REF1, c, &o->ref, &win);
+	set_place(job, J_REF1, c, o->two || o->refresh ? &o->ref2 : &o->ref, &win);
 	set_place(job, J_NEW, c, &o->self, &win);
-	set(job, J_CTU_TABLE, rel(&win, c->mem.phys + c->layout.ctu_table));
+	set(job, J_CTU_TABLE, rel(&win, c->mem->phys + c->layout.ctu_table));
 
 	set(job, J_HEADER, header / 16);
 	set(job, J_HEADER2, header / 16);
@@ -505,12 +619,14 @@ int veu_job(struct veu_chn *c, const struct veu_pic *pic, const struct veu_order
 	set(job, J_TARGET, c->rc.target ?: c->cur_w * c->cur_h / 16);
 
 	if (h264) {
-		set(job, J_STREAM, rel(&win, veu_common.mem.phys));
+		set(job, J_STREAM, rel(&win, veu_common.mem->phys));
 		set_h264(job, c, o, old_frame_num, rel(&win, stream));
 	} else {
 		set(job, J_STREAM, rel(&win, stream));
 		set_h265(job, c, o);
 	}
+	if (c->smart)
+		set_smart(job, c, o);
 	if (win.over)
 		return -ERANGE;
 

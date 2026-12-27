@@ -90,7 +90,8 @@ static void show_other(struct seq_file *m)
 
 		for (j = 0; j < VEU_ROIS; j++)
 			roi |= c->roi[j].enable;
-		seq_printf(m, "%7u%8u%6u%6u%6u%7u%10u%9u%12u%25s\n", i, 0, 0, 0, roi,
+		seq_printf(m, "%7u%8u%6u%6u%6u%7u%10u%9u%12u%25s\n", i, c->smart, 0,
+			   c->bg_data, roi,
 			   c->count.hw_us, c->count.hw_max, c->count.sw_us, c->count.sw_max,
 			   c->last_format == 1 ? "YUV_DATA_MODE_TILE192" :
 			   c->last_format == 5 ? "YUV_DATA_MODE_TILE224" :
@@ -171,7 +172,7 @@ static void show_detail(struct seq_file *m)
 			   c->attr.codec == VEU_CODEC_H264 ? "h264" : "h265",
 			   c->attr.w, c->attr.h, c->attr.max_w, c->attr.max_h,
 			   in / 100, in % 100, out / 100, out % 100, c->count.bound,
-			   c->count.coded, frames, waiting, 0, used, size, 30, max_used, base);
+			   c->count.coded, frames, waiting, c->count.no_data, used, size, 30, max_used, base);
 	}
 }
 

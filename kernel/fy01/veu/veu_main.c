@@ -24,7 +24,7 @@ static u32 users;		/* under veu_mutex */
 
 static int veu_open(struct inode *inode, struct file *file)
 {
-	struct veu_file *vf = kzalloc(sizeof(*vf), GFP_KERNEL);
+	struct veu_file *vf = kzalloc_obj(*vf);
 	int ret = 0;
 
 	if (!vf)
@@ -151,59 +151,12 @@ static struct miscdevice helper_misc = {
 	.fops = &helper_fops,
 };
 
-/* ---- the background model ---- */
-
-static DEFINE_MUTEX(bg_mutex);
-static const struct veu_background *background;
-
-int veu_register_background(const struct veu_background *bg)
-{
-	int ret = 0;
-
-	if (!bg || !bg->get)
-		return -EINVAL;
-	mutex_lock(&bg_mutex);
-	if (background)
-		ret = -EBUSY;
-	else
-		background = bg;
-	mutex_unlock(&bg_mutex);
-	return ret;
-}
-EXPORT_SYMBOL_GPL(veu_register_background);
-
-void veu_unregister_background(const struct veu_background *bg)
-{
-	mutex_lock(&bg_mutex);
-	if (background == bg)
-		background = NULL;
-	mutex_unlock(&bg_mutex);
-}
-EXPORT_SYMBOL_GPL(veu_unregister_background);
-
-bool veu_motion(u32 chn, u64 pts, u32 *moving, u32 *still)
-{
-	struct veu_background_info info = {};
-	bool known = false;
-
-	if (!READ_ONCE(background))
-		return false;
-	mutex_lock(&bg_mutex);
-	if (background && !background->get(chn, pts, &info)) {
-		*moving = info.moving;
-		*still = info.still;
-		known = true;
-	}
-	mutex_unlock(&bg_mutex);
-	return known;
-}
-
 /* ---- binding ---- */
 
-/* Nothing is sent; Molchip's gives its pictures to the background model so */
+/* The encoder's questions to the background model, see veu_bgm.h */
 static void veu_get_format(u32 dev, u32 chn, u32 *type, void *format)
 {
-	*type = MPP_DATA_VPSS_FRAME;
+	*type = VEU_BGM_QUESTION;
 }
 
 static int veu_register_bind(void)

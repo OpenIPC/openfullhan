@@ -43,6 +43,12 @@ struct vrc_cfg {
 	u32 fix_i_qp, fix_p_qp;
 };
 
+enum vrc_type {
+	VRC_P,
+	VRC_I,
+	VRC_REFRESH,	/* a P picture that starts a GOP, from an old reference */
+};
+
 #define VRC_PEAK	25	/* pictures of the peak rate */
 
 struct vrc {
@@ -56,9 +62,9 @@ struct vrc {
 	u32 target;		/* bytes of the picture that is being coded */
 
 	/* 6 * log2(bytes) + QP, in 1/256: what a picture costs whatever its QP */
-	s32 cost_p, cost_i;
+	s32 cost_p, cost_i, cost_r;
 	s32 cost_p_at_i;	/* cost_p when cost_i was measured */
-	bool have_p, have_i;
+	bool have_p, have_i, have_r;
 
 	s32 qp_p, qp_i;		/* the last ones */
 	s32 mean_qp;		/* of the P pictures, in 1/256 */
@@ -88,8 +94,8 @@ bool vrc_drop(struct vrc *rc);
  * The QP of the next picture; rc->target is its size. moving and still count
  * the picture's blocks of these kinds, both 0 if that is not known.
  */
-u32 vrc_start(struct vrc *rc, bool intra, u32 moving, u32 still);
-void vrc_done(struct vrc *rc, bool intra, u32 qp, u32 bytes);
+u32 vrc_start(struct vrc *rc, enum vrc_type type, u32 moving, u32 still);
+void vrc_done(struct vrc *rc, enum vrc_type type, u32 qp, u32 bytes);
 /* The picture came to nothing, or went away after it was coded */
 void vrc_lost(struct vrc *rc);
 

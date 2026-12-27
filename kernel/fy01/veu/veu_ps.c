@@ -176,8 +176,12 @@ static void put_vui_h265(struct bits *b, const struct veu_vui_h265 *v)
 /* ---- H.264 ---- */
 
 /* How many pictures a decoder has to keep */
-static u32 ref_frames(const struct veu_ref *r)
+static u32 ref_frames(const struct veu_chn *c)
 {
+	const struct veu_ref *r = &c->ref;
+
+	if (c->smart)
+		return 2;
 	if (r->mode < 2)
 		return 1;
 	return 1 + (r->n - 1) / r->m;
@@ -206,7 +210,7 @@ static void put_h264_sps(struct bits *b, const struct veu_chn *c, const struct v
 	static const u8 profiles[] = { 66, 77, 100 };
 	u32 w = ALIGN(p->w, 16), h = ALIGN(p->h, 16);
 	u32 right = (w - p->w) / 2, bottom = (h - p->h) / 2;
-	u32 refs = ref_frames(&c->ref);
+	u32 refs = ref_frames(c);
 
 	nal_start(b, false, 7);
 	u(b, 8, profiles[c->attr.profile]);
@@ -249,8 +253,8 @@ static void put_h264_pps(struct bits *b, const struct veu_chn *c)
 	u(b, 1, c->attr.profile > 0);		/* CABAC */
 	u(b, 1, 0);
 	ue(b, 0);				/* one slice group */
-	ue(b, 0);				/* one reference */
-	ue(b, 0);
+	ue(b, c->smart);			/* references, less one */
+	ue(b, c->smart);
 	u(b, 1, 0);
 	u(b, 2, 0);
 	ue(b, 0);				/* QP 26 */
@@ -295,10 +299,10 @@ static void put_h265_profile(struct bits *b, u32 level)
 	u(b, 8, level);
 }
 
-static void put_h265_order(struct bits *b, const struct veu_ref *r)
+static void put_h265_order(struct bits *b, const struct veu_chn *c)
 {
 	u(b, 1, 1);
-	ue(b, r->mode == 2 ? 2 : 1);		/* pictures to keep besides this */
+	ue(b, c->ref.mode == 2 || c->smart ? 2 : 1);		/* pictures to keep besides this */
 	ue(b, 0);				/* no reordering */
 	ue(b, 0);
 }
@@ -313,7 +317,7 @@ static void put_h265_vps(struct bits *b, const struct veu_chn *c, u32 level)
 	u(b, 1, 1);
 	u(b, 16, 0xffff);
 	put_h265_profile(b, level);
-	put_h265_order(b, &c->ref);
+	put_h265_order(b, c);
 	u(b, 6, 0);
 	ue(b, 0);
 	u(b, 1, 0);				/* no timing */
@@ -372,7 +376,7 @@ static void put_h265_sps(struct bits *b, const struct veu_chn *c,
 	ue(b, 0);				/* 8 bits */
 	ue(b, 0);
 	ue(b, 12);				/* 16 bits of the POC */
-	put_h265_order(b, &c->ref);
+	put_h265_order(b, c);
 	ue(b, 0);				/* coding blocks of 8 to 64 */
 	ue(b, 3);
 	ue(b, 0);				/* transforms of 4 to 32 */
@@ -384,7 +388,12 @@ static void put_h265_sps(struct bits *b, const struct veu_chn *c,
 	u(b, 1, 1);				/* SAO */
 	u(b, 1, 0);				/* no PCM */
 	put_h265_ref_sets(b, &c->ref);
-	u(b, 1, 0);				/* no long-term references */
+	u(b, 1, c->smart);			/* long-term references */
+	if (c->smart) {
+		ue(b, 1);			/* one: the I picture, POC 0 */
+		u(b, 16, 0);
+		u(b, 1, 1);
+	}
 	u(b, 1, 0);				/* no temporal vectors */
 	u(b, 1, 1);				/* strong_intra_smoothing */
 	u(b, 1, 1);
@@ -393,7 +402,7 @@ static void put_h265_sps(struct bits *b, const struct veu_chn *c,
 	nal_end(b);
 }
 
-static void put_h265_pps(struct bits *b)
+static void put_h265_pps(struct bits *b, const struct veu_chn *c)
 {
 	nal_start(b, true, 34);
 	ue(b, 0);
@@ -402,8 +411,8 @@ static void put_h265_pps(struct bits *b)
 	u(b, 3, 0);
 	u(b, 1, 0);				/* no sign hiding */
 	u(b, 1, 1);				/* cabac_init_present */
-	ue(b, 0);				/* one reference */
-	ue(b, 0);
+	ue(b, c->smart);			/* references, less one */
+	ue(b, c->smart);
 	ue(b, 0);				/* QP 26 */
 	u(b, 1, 0);
 	u(b, 1, 0);
@@ -455,7 +464,7 @@ u32 veu_put_headers(struct veu_chn *c, const struct veu_pic *pic, u8 *buf,
 		put_h265_sps(&b, c, pic, level);
 		add_pack(f, 33, at, b.len);
 		at = b.len;
-		put_h265_pps(&b);
+		put_h265_pps(&b, c);
 		add_pack(f, 34, at, b.len);
 	}
 	return b.over ? 0 : b.len;

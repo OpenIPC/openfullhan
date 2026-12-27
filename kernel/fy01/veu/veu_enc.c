@@ -121,11 +121,11 @@ static int make_header(struct veu_chn *c, const struct veu_pic *pic, bool intra,
 }
 
 /* Room for the picture in the stream buffer, 0 if it has to be dropped */
-static u32 find_room(struct veu_chn *c, bool intra, u32 *off)
+static u32 find_room(struct veu_chn *c, enum vrc_type type, u32 *off)
 {
 	/* As much as Molchip's wants at least, and twice of what is likely */
-	u32 least = c->cur_w * c->cur_h / 256 * (intra ? 30 : 10) / 100;
-	u32 good = c->last_len[intra] ?: c->cur_w * c->cur_h / 8;
+	u32 least = c->cur_w * c->cur_h / 256 * (type == VRC_I ? 30 : 10) / 100;
+	u32 good = c->last_len[type] ?: c->cur_w * c->cur_h / 8;
 	u32 room = 0;
 
 	least = ALIGN(least, 1024) + sizeof(c->buf->header);
@@ -167,6 +167,7 @@ static void count_size(struct veu_chn *c, u32 len)
 static void code(struct veu_chn *c, struct veu_pic *pic)
 {
 	bool h265 = c->attr.codec == VEU_CODEC_H265, intra;
+	enum vrc_type type;
 	u32 w = ALIGN(pic->w, 16), h = ALIGN(pic->h, 16);
 	u32 off = 0, room, qp, moving, still, slice, i, us;
 	ktime_t t0 = ktime_get(), t1;
@@ -192,9 +193,16 @@ static void code(struct veu_chn *c, struct veu_pic *pic)
 		c->force_intra = true;
 	}
 	visible_size(c, pic);
-	intra = c->force_intra || c->n >= c->rc.cfg.gop;
+	veu_smart_ask(c, pic->pts, &moving, &still);
+	if (c->force_intra)
+		type = VRC_I;
+	else if (c->smart)
+		type = veu_smart_type(c);
+	else
+		type = c->n >= c->rc.cfg.gop ? VRC_I : VRC_P;
+	intra = type == VRC_I;
 
-	room = find_room(c, intra, &off);
+	room = find_room(c, type, &off);
 	if (!room) {
 		lost(c, &c->count.mem_full);
 		return;
@@ -206,12 +214,8 @@ static void code(struct veu_chn *c, struct veu_pic *pic)
 	}
 	memcpy_toio(c->strm_mem->virt + c->strm.off + off, c->buf->header, header);
 
-	if (!veu_motion(c->id, pic->pts, &moving, &still)) {
-		moving = 0;
-		still = 0;
-	}
-	qp = vrc_start(&c->rc, intra, moving, still);
-	veu_order(c, intra, &order);
+	qp = vrc_start(&c->rc, type, moving, still);
+	veu_order(c, type, &order);
 	if (veu_job(c, pic, &order, qp, off, header, room)) {
 		veu_err("channel %u: the buffers are more than 512 MiB apart\n", c->id);
 		lost(c, &c->count.addr_flow);
@@ -232,7 +236,7 @@ static void code(struct veu_chn *c, struct veu_pic *pic)
 	/* What did not fit has no end */
 	if (res.overflow || !res.units || res.units > (room - header) / 16 ||
 	    res.padding >= 16) {
-		c->last_len[intra] = room;
+		c->last_len[type] = room;
 		c->force_intra = true;
 		lost(c, &c->count.size_flow);
 		return;
@@ -263,9 +267,10 @@ static void code(struct veu_chn *c, struct veu_pic *pic)
 	f.stats = res.stats;
 
 	veu_order_done(c, &order);
-	vrc_done(&c->rc, intra, qp, f.len);
+	veu_smart_done(c, intra);
+	vrc_done(&c->rc, type, qp, f.len);
 	c->force_intra = false;
-	c->last_len[intra] = f.len;
+	c->last_len[type] = f.len;
 	c->last_qp = qp;
 	c->last_format = pic->format;
 	c->count.coded++;

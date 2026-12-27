@@ -12,6 +12,7 @@
 
 #include <linux/completion.h>
 #include <linux/fs.h>
+#include <linux/kref.h>
 #include <linux/mutex.h>
 #include <linux/poll.h>
 #include <linux/spinlock.h>
@@ -40,6 +41,9 @@
 #define VEU_MAX_W		2608
 #define VEU_MAX_H		1952
 
+#define VEU_MAX_BLOCKS		((VEU_MAX_W / 16) * (VEU_MAX_H / 16))
+#define VEU_CLASS_MOVING	7	/* 0 is still */
+
 #define VEU_CODEC_H264		96	/* PAYLOAD_TYPE_E */
 #define VEU_CODEC_H265		265
 
@@ -65,8 +69,12 @@
 
 #define veu_err(fmt, ...)	FY_LOG(FY_LOG_ERR, FY_ID_VENC, fmt, ##__VA_ARGS__)
 
-/* A block of the media memory that libmpi allocated, mapped for the CPU */
+/*
+ * A block of the media memory that libmpi allocated, mapped for the CPU. A
+ * question to the background model holds it, too.
+ */
 struct veu_mem {
+	struct kref ref;
 	u32 phys;
 	u32 user;		/* where libmpi has mapped it */
 	u32 size;
@@ -228,6 +236,7 @@ struct veu_layout {
 	u32 luma[2], chroma[2];
 	u32 bitmaps, bitmap_size;
 	u32 ctu_table;
+	u32 maps;		/* of the background, and one more */
 	u32 stream;
 	u32 size;
 };
@@ -235,12 +244,15 @@ struct veu_layout {
 /* What a picture is in its GOP */
 struct veu_order {
 	bool intra;
+	bool refresh;		/* smart: starts a GOP from the last I picture */
 	bool base;		/* also the ones of the first level */
 	bool is_ref;
 	u32 n;			/* since the I picture */
 	u32 ref_type;		/* H264E_REF_TYPE_E */
 	u32 skipped;		/* references between it and its own */
 	struct veu_place ref, self;
+	bool two;		/* a second reference, the last I picture */
+	struct veu_place ref2;
 };
 
 struct veu_counters {
@@ -249,6 +261,7 @@ struct veu_counters {
 	u32 lost;
 	u32 mem_full, size_flow, addr_flow, yuv_full, timeout;
 	u32 rate_drop;
+	u32 no_data;		/* of the background model */
 	u32 hw_us, hw_max, sw_us, sw_max;
 };
 
@@ -256,6 +269,18 @@ struct veu_counters {
 struct veu_times {
 	u64 t[25];
 	u32 pos, cnt;
+};
+
+/* The question to the background model; mem is there while it has no answer */
+struct veu_ask {
+	struct completion done;
+	struct veu_mem *mem;
+	u32 value;
+	u32 seq;
+	u32 slot;		/* of the map */
+	bool data;
+	u32 permille;		/* of the picture that moves */
+	u32 renewals;		/* of the background */
 };
 
 /* What only a created channel needs */
@@ -268,7 +293,8 @@ struct veu_buffers {
 	} user_data[VEU_USER_DATA];
 	u8 header[4096];
 	u32 job[0x3ac / 4];
-	u8 roi_map[(VEU_MAX_W / 16) * (VEU_MAX_H / 16)];
+	u8 roi_map[VEU_MAX_BLOCKS];
+	u8 classes[2][VEU_MAX_BLOCKS];	/* of this picture and the last one */
 	u32 sizes[VEU_RATE_PICS];
 };
 
@@ -283,9 +309,10 @@ struct veu_chn {
 	u32 files;		/* bound to this channel, under veu_mutex */
 
 	/* Memory from libmpi */
-	struct veu_mem mem;
+	struct veu_mem *mem;
 	u32 mem_w, mem_h;
 	u32 mem_mode;
+	bool mem_smart;
 
 	struct veu_attr attr;
 	struct veu_layout layout;
@@ -304,14 +331,22 @@ struct veu_chn {
 	u32 max_frames;
 	u32 priority;
 	bool force_intra;
+	bool smart;
 
 	/* Coding */
 	u32 cur_w, cur_h;	/* of the last picture, in whole blocks */
 	u32 n;			/* of the next picture in the GOP */
 	u32 frame_num;		/* H.264 */
 	u32 inner;		/* references of the second level in this group */
+	u32 m;			/* smart: since the last I or refresh picture */
 	struct veu_place base, last;
-	u32 last_len[2];	/* of a P and an I picture */
+	u32 last_len[3];	/* by enum vrc_type */
+	/* The background */
+	struct veu_ask ask;
+	bool bg_data;		/* for this picture */
+	bool renewals_known;
+	u32 renewals;		/* when the last I picture was coded */
+	u32 map_now;		/* which one of buf->classes */
 	u32 ctu_key;		/* what the CTU table says, 0: unknown */
 	u32 last_qp;
 	u32 last_format;
@@ -332,7 +367,7 @@ struct veu_chn {
 
 /* Memory that all channels share */
 struct veu_common {
-	struct veu_mem mem;
+	struct veu_mem *mem;
 	bool known;		/* the size was asked for, for these codecs: */
 	bool asked_h265;
 	bool only_h265;
@@ -358,11 +393,11 @@ void veu_chn_destroy(u32 chn);
 void veu_chn_drop_all(void);
 long veu_chn_ioctl(struct file *file, u32 chn, unsigned int cmd, unsigned long arg);
 long veu_mem_ioctl(unsigned int cmd, unsigned long arg);
-int veu_mem_map(struct veu_mem *m, u32 phys, u32 user, u32 size);
-void veu_mem_unmap(struct veu_mem *m);
+struct veu_mem *veu_mem_get(struct veu_mem *m);
+void veu_mem_put(struct veu_mem *m);	/* may sleep */
 /* From another module; does not sleep */
 int veu_receive(u32 dev, u32 chn, u32 block, u32 type, void *data);
-void veu_layout(struct veu_layout *l, u32 w, u32 h, u32 mode, u32 buf_size);
+void veu_layout(struct veu_layout *l, u32 w, u32 h, bool two_planes, u32 buf_size);
 
 /* veu_strm.c: with the channel's spin lock held */
 void veu_strm_reset(struct veu_strm *s);
@@ -379,7 +414,7 @@ u32 veu_put_headers(struct veu_chn *c, const struct veu_pic *pic, u8 *buf,
 u32 veu_put_sei(bool h265, const u8 *data, u32 len, u8 *buf, u32 size);
 
 /* veu_job.c */
-void veu_order(struct veu_chn *c, bool intra, struct veu_order *o);
+void veu_order(struct veu_chn *c, enum vrc_type type, struct veu_order *o);
 void veu_order_done(struct veu_chn *c, const struct veu_order *o);
 int veu_job(struct veu_chn *c, const struct veu_pic *pic, const struct veu_order *o,
 	    u32 qp, u32 strm_off, u32 header, u32 room);
@@ -412,8 +447,12 @@ void veu_hw_tables(enum veu_tables lambda, u32 cols, u32 qp_min, u32 qp_max);
 int veu_hw_run(u32 chn, const u32 *job, bool h265, const struct veu_mem *mem,
 	       const struct veu_strm *strm, struct veu_result *res);
 
-/* veu_main.c: what the background model says about a picture, if there is one */
-bool veu_motion(u32 chn, u64 pts, u32 *moving, u32 *still);
+/* veu_smart.c: the background model, and what comes from it */
+void veu_smart_ask(struct veu_chn *c, u64 pts, u32 *moving, u32 *still);
+enum vrc_type veu_smart_type(struct veu_chn *c);
+void veu_smart_done(struct veu_chn *c, bool intra);
+void veu_smart_classes(const struct veu_chn *c, const u8 *map, u32 col, u32 row, u8 cls[21]);
+u32 veu_smart_qp(s32 qp, u32 cls);
 
 /* veu_proc.c */
 int veu_proc_show(struct seq_file *m, void *v);

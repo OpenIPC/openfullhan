@@ -173,6 +173,7 @@ void veu_chn_setup(void)
 		mutex_init(&veu_chns[i].mutex);
 		spin_lock_init(&veu_chns[i].lock);
 		init_waitqueue_head(&veu_chns[i].wait);
+		init_completion(&veu_chns[i].ask.done);
 	}
 }
 
@@ -182,28 +183,49 @@ void veu_chn_setup(void)
  * Map a whole block. The mapping is uncached, so there is nothing to flush; and
  * mmz keeps a block that is mapped, also when its program frees it or dies.
  */
-int veu_mem_map(struct veu_mem *m, u32 phys, u32 user, u32 size)
+static int map_block(struct veu_mem **out, u32 phys, u32 user, u32 size)
 {
 	fyl_mmb_t *mmb = fyl_mmb_getby_phys(phys);
+	struct veu_mem *m;
 	void *virt;
 
 	if (!mmb || phys % 1024 || size > mmb->length)
 		return ERR_ILLEGAL_PARAM;
-	virt = fyl_mmb_map2kern(mmb);
-	if (!virt)
+	m = kzalloc_obj(*m);
+	if (!m)
 		return ERR_NOMEM;
+	virt = fyl_mmb_map2kern(mmb);
+	if (!virt) {
+		kfree(m);
+		return ERR_NOMEM;
+	}
 	*m = (struct veu_mem) {
 		.phys = phys, .user = user, .size = size, .mmb = mmb,
 		.virt = (void __force __iomem *)virt,
 	};
+	kref_init(&m->ref);
+	*out = m;
 	return 0;
 }
 
-void veu_mem_unmap(struct veu_mem *m)
+struct veu_mem *veu_mem_get(struct veu_mem *m)
 {
-	if (m->mmb)
-		fyl_mmb_unmap(m->mmb);
-	memset(m, 0, sizeof(*m));
+	kref_get(&m->ref);
+	return m;
+}
+
+static void unmap_block(struct kref *ref)
+{
+	struct veu_mem *m = container_of(ref, struct veu_mem, ref);
+
+	fyl_mmb_unmap(m->mmb);
+	kfree(m);
+}
+
+void veu_mem_put(struct veu_mem *m)
+{
+	if (m)
+		kref_put(&m->ref, unmap_block);
 }
 
 /* How much of the media memory at phys belongs to one block */
@@ -268,7 +290,7 @@ static bool any_created(void)
 
 static int common_set(const struct common_set *s)
 {
-	struct veu_mem mem = {};
+	struct veu_mem *mem = NULL;
 	int ret;
 
 	if (!veu_common.known)
@@ -282,15 +304,24 @@ static int common_set(const struct common_set *s)
 	if (any_created())
 		return 0;
 	if (s->size) {
-		ret = veu_mem_map(&mem, s->phys, s->user, s->size);
+		ret = map_block(&mem, s->phys, s->user, s->size);
 		if (ret)
 			return ret;
 	}
-	veu_mem_unmap(&veu_common.mem);
+	veu_mem_put(veu_common.mem);
 	veu_common.mem = mem;
 	veu_common.in_common = !s->dynamic;
 	veu_common.only_h265 = veu_common.asked_h265;
 	return 0;
+}
+
+/*
+ * Smart channels have a second reference of their own. Together with the
+ * reference modes little is known of what the hardware wants.
+ */
+static bool smart_ok(u32 smart, u32 mode)
+{
+	return !smart || !mode;
 }
 
 static int chn_query(struct chn_query *q)
@@ -299,12 +330,12 @@ static int chn_query(struct chn_query *q)
 
 	if (q->chn >= veu_max_chn)
 		return ERR_INVALID_CHN;
-	if (q->smart)
+	if (!smart_ok(q->smart, q->mode))
 		return ERR_NOT_SUPPORT;
 	if (!size_ok(q->w, q->h, VEU_MAX_W, VEU_MAX_H) || q->mode > 2 ||
 	    !buf_size_ok(q->buf_size))
 		return ERR_ILLEGAL_PARAM;
-	veu_layout(&l, q->w, q->h, q->mode, veu_common.in_common ? 0 : q->buf_size + 1024);
+	veu_layout(&l, q->w, q->h, q->smart || q->mode == 2, veu_common.in_common ? 0 : q->buf_size + 1024);
 	q->size = l.size;
 	return 0;
 }
@@ -319,23 +350,24 @@ static int chn_set(const struct chn_set *s)
 		return ERR_INVALID_CHN;
 	if (!s->phys)
 		return ERR_NULL_PTR;
-	if (s->smart)
+	if (!smart_ok(s->smart, s->mode))
 		return ERR_NOT_SUPPORT;
 	if (!size_ok(s->w, s->h, VEU_MAX_W, VEU_MAX_H) || s->mode > 2)
 		return ERR_ILLEGAL_PARAM;
-	veu_layout(&l, s->w, s->h, s->mode, 0);
+	veu_layout(&l, s->w, s->h, s->smart || s->mode == 2, 0);
 	if (s->size < l.size)
 		return ERR_ILLEGAL_PARAM;
 
 	c = &veu_chns[s->chn];
 	mutex_lock(&c->mutex);
-	if (c->mem.mmb) {
+	if (c->mem) {
 		ret = ERR_EXIST;
 	} else {
-		ret = veu_mem_map(&c->mem, s->phys, s->user, s->size);
+		ret = map_block(&c->mem, s->phys, s->user, s->size);
 		c->mem_w = ALIGN(s->w, 16);
 		c->mem_h = ALIGN(s->h, 16);
 		c->mem_mode = s->mode;
+		c->mem_smart = s->smart;
 	}
 	mutex_unlock(&c->mutex);
 	return ret;
@@ -393,14 +425,14 @@ static int static_buffer(struct veu_chn *c, u32 size)
 			struct veu_chn *o = &veu_chns[i];
 			u32 end = o->static_off + ALIGN(o->attr.buf_size, 1024) + 1024;
 
-			if (o != c && o->created && o->strm_mem == &veu_common.mem &&
+			if (o != c && o->created && o->strm_mem == veu_common.mem &&
 			    at < end && at + size > o->static_off) {
 				at = end;
 				again = true;
 			}
 		}
 	} while (again);
-	if (at + size > veu_common.mem.size)
+	if (!veu_common.mem || at + size > veu_common.mem->size)
 		return ERR_STRM_NOMEM;
 	c->static_off = at;
 	return 0;
@@ -535,12 +567,14 @@ static void destroy(struct veu_chn *c)
 		drop_pics(c);
 		spin_lock_bh(&c->lock);
 		c->created = false;
+		c->strm_mem = NULL;
 		veu_strm_reset(&c->strm);
 		spin_unlock_bh(&c->lock);
 		kvfree(c->buf);
 		c->buf = NULL;
 	}
-	veu_mem_unmap(&c->mem);
+	veu_mem_put(c->mem);
+	c->mem = NULL;
 }
 
 void veu_chn_destroy(u32 chn)
@@ -561,7 +595,8 @@ void veu_chn_drop_all(void)
 		veu_chn_destroy(i);
 		veu_chns[i].priority = 0;
 	}
-	veu_mem_unmap(&veu_common.mem);
+	veu_mem_put(veu_common.mem);
+	veu_common.mem = NULL;
 	veu_common.known = false;
 	veu_common.only_h265 = false;
 	veu_common.in_common = false;
@@ -572,6 +607,8 @@ static void reset_coding(struct veu_chn *c)
 	c->force_intra = true;
 	c->n = 0;
 	c->inner = 0;
+	c->m = 0;
+	c->renewals_known = false;
 	c->frame_num = 0;
 	c->ctu_key = 0;
 }
@@ -586,7 +623,7 @@ static int create(struct veu_chn *c, const struct veu_attr *a)
 
 	if (c->created)
 		return ERR_EXIST;
-	if (!c->mem.mmb)
+	if (!c->mem)
 		return ERR_NOT_CONFIG;
 	ret = attr_check(a, &rc);
 	if (ret)
@@ -596,10 +633,11 @@ static int create(struct veu_chn *c, const struct veu_attr *a)
 		return ERR_ILLEGAL_PARAM;
 	/* The H.264 entropy coder works there */
 	if (a->codec == VEU_CODEC_H264 &&
-	    (veu_common.only_h265 || veu_common.mem.size < VEU_ENTROPY_SIZE))
+	    (veu_common.only_h265 || !veu_common.mem || veu_common.mem->size < VEU_ENTROPY_SIZE))
 		return ERR_NOMEM;
-	veu_layout(&l, c->mem_w, c->mem_h, c->mem_mode, in_common ? 0 : a->buf_size);
-	if (l.size > c->mem.size)
+	veu_layout(&l, c->mem_w, c->mem_h, c->mem_smart || c->mem_mode == 2,
+		   in_common ? 0 : a->buf_size);
+	if (l.size > c->mem->size)
 		return ERR_STRM_NOMEM;
 	if (in_common) {
 		ret = static_buffer(c, a->buf_size);
@@ -612,7 +650,8 @@ static int create(struct veu_chn *c, const struct veu_attr *a)
 
 	c->attr = *a;
 	c->layout = l;
-	c->strm_mem = in_common ? &veu_common.mem : &c->mem;
+	c->strm_mem = in_common ? veu_common.mem : c->mem;
+	c->smart = c->mem_smart;
 	vrc_init(&c->rc, &rc);
 	for (i = 0; i < VEU_ROIS; i++)
 		c->roi[i] = (struct veu_roi) { .abs_qp = 1 };
@@ -623,6 +662,8 @@ static int create(struct veu_chn *c, const struct veu_attr *a)
 	memset(&c->vui_h265, 0, sizeof(c->vui_h265));
 	c->ref = (struct veu_ref) { .mode = c->mem_mode, .m = 1, .n = 1 };
 	c->max_frames = VEU_FRAMES;
+	c->map_now = 0;
+	c->bg_data = false;
 	c->cur_w = 0;
 	c->cur_h = 0;
 	memset(c->last_len, 0, sizeof(c->last_len));
@@ -734,6 +775,8 @@ static int set_ref(struct veu_chn *c, const u32 *v)
 	/* The second level needs a buffer of its own, from CreateChn */
 	if (r.mode == 2 && c->mem_mode != 2)
 		return ERR_ILLEGAL_PARAM;
+	if (!smart_ok(c->mem_smart, r.mode))
+		return ERR_NOT_SUPPORT;
 	/* An H.264 decoder keeps 16 pictures at most */
 	if (r.mode == 2 && c->attr.codec == VEU_CODEC_H264 && 1 + (r.n - 1) / r.m > 16)
 		return ERR_NOT_SUPPORT;
@@ -1137,8 +1180,11 @@ static int settings(struct veu_chn *c, unsigned int cmd, u32 *v)
 		memcpy(v + 1, &c->refresh, sizeof(c->refresh));
 		return 0;
 	case VEU_IOC_ADV_SMART:
-		/* See veu_bgm.h */
-		return v[0] ? ERR_NOT_SUPPORT : 0;
+		if (v[0] > 1 || (v[0] && !c->mem_smart))
+			return ERR_ILLEGAL_PARAM;
+		c->smart = v[0];
+		reset_coding(c);
+		return 0;
 	default:
 		return ERR_NOT_SUPPORT;
 	}
@@ -1196,8 +1242,10 @@ static int do_create(struct veu_chn *c, struct veu_attr *a)
 	mutex_lock(&c->mutex);
 	ret = create(c, a);
 	/* libmpi frees the memory then, and does not say so */
-	if (ret && ret != ERR_EXIST)
-		veu_mem_unmap(&c->mem);
+	if (ret && ret != ERR_EXIST) {
+		veu_mem_put(c->mem);
+		c->mem = NULL;
+	}
 	mutex_unlock(&c->mutex);
 	mutex_unlock(&veu_mutex);
 	return ret;

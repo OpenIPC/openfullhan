@@ -60,6 +60,18 @@ static s32 cost_of(u32 v)
 	return (r * 6 * ONE) >> 9;
 }
 
+/* The other way: 2^(v / 6), with v in 1/256. Good to half a percent. */
+static u32 size_of(s32 v)
+{
+	u32 whole, f;
+
+	if (v <= 0)
+		return 1;
+	whole = min(v / (6 * ONE), 26);
+	f = (u32)(v % (6 * ONE)) * 1024 / (6 * ONE);
+	return ((u64)(1024 + f * (672 + 352 * f / 1024) / 1024) << whole) >> 10;
+}
+
 static s32 round_qp(s32 v)
 {
 	return (v + ONE / 2) >> 8;
@@ -182,8 +194,8 @@ static void follow_motion(struct vrc *rc, u32 moving, u32 still)
 	}
 }
 
-/* The sizes of the GOP that starts now; gives the I picture's */
-static u32 plan_gop(struct vrc *rc)
+/* The sizes of the GOP that starts now; gives the first picture's */
+static u32 plan_gop(struct vrc *rc, enum vrc_type type)
 {
 	const struct vrc_cfg *c = &rc->cfg;
 	s64 all = (s64)rc->nominal * c->gop, back, p, i;
@@ -193,6 +205,18 @@ static u32 plan_gop(struct vrc *rc)
 	back = div_s64(rc->level * c->gop, window);
 	back = clamp(back, -all / 4, all * 2 / 5);
 	all -= back;
+	rc->debt = 0;
+
+	if (type == VRC_REFRESH) {
+		/* As large as it gets with the QP that qp_refresh() takes */
+		i = rc->have_r ? size_of(rc->cost_r - rc->mean_qp + c->ip_delta * ONE) :
+				 2 * rc->nominal;
+		i = clamp(i, (s64)rc->nominal, div_s64(all, 2) + 1);
+		p = c->gop > 1 ? div_s64(all - i, c->gop - 1) : i;
+		rc->p_plan = clamp(p, (s64)rc->nominal / 8 + 1, (s64)rc->nominal * 4);
+		return i;
+	}
+
 	p = div_s64(all * c->p_prop, c->p_prop * (c->gop - 1) + c->i_prop);
 	i = div_s64(p * c->i_prop, c->p_prop);
 	if (c->i_max_bytes && i > c->i_max_bytes) {
@@ -201,7 +225,6 @@ static u32 plan_gop(struct vrc *rc)
 			p = div_s64(all - i, c->gop - 1);
 	}
 	rc->p_plan = clamp(p, (s64)rc->nominal / 8 + 1, (s64)rc->nominal * 4);
-	rc->debt = 0;
 	return clamp(i, (s64)16, (s64)NOMINAL_MAX * 4);
 }
 
@@ -210,7 +233,7 @@ static u32 qp_i(struct vrc *rc)
 	const struct vrc_cfg *c = &rc->cfg;
 	s32 qp, from_p, step;
 
-	rc->target = plan_gop(rc);
+	rc->target = plan_gop(rc, VRC_I);
 	if (!rc->have_i)
 		return clamp(c->init_qp, c->i_qp_min, c->i_qp_max);
 
@@ -224,6 +247,16 @@ static u32 qp_i(struct vrc *rc)
 	step = rc->level > rc->nominal * (s64)out_fps(c) / 2 || rc->jump ? 12 : 4;
 	return clamp(round_qp(qp), max(rc->qp_i - step, (s32)c->i_qp_min),
 		     min(rc->qp_i + step, (s32)c->i_qp_max));
+}
+
+/* Better than the P pictures, as an I picture is */
+static u32 qp_refresh(struct vrc *rc)
+{
+	const struct vrc_cfg *c = &rc->cfg;
+	s32 qp = round_qp(rc->mean_qp) - c->ip_delta;
+
+	rc->target = plan_gop(rc, VRC_REFRESH);
+	return clamp(clamp(qp, rc->qp_p - 4, rc->qp_p + 4), (s32)c->p_qp_min, (s32)c->p_qp_max);
 }
 
 static u32 qp_p(struct vrc *rc)
@@ -263,15 +296,15 @@ static u32 qp_p(struct vrc *rc)
 	return clamp(qp, (s32)c->p_qp_min, (s32)c->p_qp_max);
 }
 
-u32 vrc_start(struct vrc *rc, bool intra, u32 moving, u32 still)
+u32 vrc_start(struct vrc *rc, enum vrc_type type, u32 moving, u32 still)
 {
 	if (rc->cfg.mode == VRC_FIXQP) {
 		rc->target = 0;
-		return intra ? rc->cfg.fix_i_qp : rc->cfg.fix_p_qp;
+		return type == VRC_I ? rc->cfg.fix_i_qp : rc->cfg.fix_p_qp;
 	}
 	if (rc->cfg.mode == VRC_AVBR)
 		follow_motion(rc, moving, still);
-	return intra ? qp_i(rc) : qp_p(rc);
+	return type == VRC_I ? qp_i(rc) : type == VRC_REFRESH ? qp_refresh(rc) : qp_p(rc);
 }
 
 static void spend(struct vrc *rc, u32 bytes, u32 planned)
@@ -291,13 +324,19 @@ static void spend(struct vrc *rc, u32 bytes, u32 planned)
 	rc->peak_pos = (rc->peak_pos + 1) % VRC_PEAK;
 }
 
-void vrc_done(struct vrc *rc, bool intra, u32 qp, u32 bytes)
+void vrc_done(struct vrc *rc, enum vrc_type type, u32 qp, u32 bytes)
 {
 	s32 cost = cost_of(bytes) + (s32)qp * ONE, off;
 
 	if (rc->cfg.mode == VRC_FIXQP)
 		return;
-	if (intra) {
+	if (type == VRC_REFRESH) {
+		rc->cost_r = cost;
+		rc->have_r = true;
+		spend(rc, bytes, rc->target);
+		return;
+	}
+	if (type == VRC_I) {
 		rc->cost_i = cost;
 		rc->cost_p_at_i = rc->cost_p;
 		rc->have_i = true;
