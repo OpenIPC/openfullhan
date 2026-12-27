@@ -10,12 +10,12 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
-#include <sys/mman.h>
 #include <unistd.h>
 
 #include "3a.h"
 #include "fh_media_uapi.h"
 #include "isp/isp_func_def.h"
+#include "map.h"
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -50,8 +50,8 @@ static int alloc(struct isp_buffer *buf, uint32_t size)
 
 	if (xioctl(FH_MEDIA_ALLOC, &req))
 		return -1;
-	buf->map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, isp.fd,
-			req.addr);
+	buf->map = map_shared(isp.fd, size, PROT_READ | PROT_WRITE,
+			      req.addr);
 	if (buf->map == MAP_FAILED) {
 		buf->map = NULL;
 		return -1;
@@ -99,8 +99,8 @@ EXPORT FH_SINT32 API_ISP_MemInit(FH_UINT32 width, FH_UINT32 height)
 		perror("/dev/fh_media");
 		goto out;
 	}
-	regs = mmap(NULL, FH_ISP_REGS_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
-		    isp.fd, FH_ISP_REGS);
+	regs = map_shared(isp.fd, FH_ISP_REGS_SIZE, PROT_READ | PROT_WRITE,
+			  FH_ISP_REGS);
 	if (regs == MAP_FAILED)
 		goto out;
 	isp.regs = regs;

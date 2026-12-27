@@ -10,13 +10,14 @@
 
 #include <errno.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "dsp.h"
+#include "map.h"
 
 #define MAX_MAPS	FH_VPU_MAX_BUFFERS
+#define HOLD_US		500000
 
 struct vpss_chn {
 	FH_SIZE size;
@@ -121,6 +122,10 @@ static void *vpss_thread(void *arg)
 				venc_encode(i, &pic);
 
 		pthread_mutex_lock(&vpss.lock);
+		if (chn->given && frame.time_us - chn->held.time_us > HOLD_US) {
+			media_ioctl(vpss.fd, FH_VPU_PUT, &chn->held);
+			chn->given = false;
+		}
 		if (chn->wanted) {
 			chn->held = frame;
 			chn->wanted = false;
@@ -405,9 +410,8 @@ static void *vpss_map(struct vpss_chn *chn, uint32_t addr)
 		if (chn->map[i].virt && chn->map[i].addr == addr)
 			return chn->map[i].virt;
 		if (!chn->map[i].virt) {
-			void *virt = mmap(NULL, chn->buf_size,
-					  PROT_READ | PROT_WRITE, MAP_SHARED,
-					  vpss.fd, addr);
+			void *virt = map_shared(vpss.fd, chn->buf_size,
+						PROT_READ | PROT_WRITE, addr);
 
 			if (virt == MAP_FAILED)
 				return NULL;
@@ -420,7 +424,7 @@ static void *vpss_map(struct vpss_chn *chn, uint32_t addr)
 	return NULL;
 }
 
-/* The next picture. It stays the caller's until the next call. */
+/* The next picture. It stays the caller's until the next call or HOLD_US. */
 EXPORT FH_SINT32 FH_VPSS_GetChnFrame(FH_UINT32 chan, FH_VPU_STREAM *stream)
 {
 	struct timespec until;

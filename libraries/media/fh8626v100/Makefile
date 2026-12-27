@@ -3,7 +3,7 @@
 CC := $(CROSS_COMPILE)gcc
 CFLAGS ?= -Os
 ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
-	-D_FILE_OFFSET_BITS=64 -I../../include/fh8852v100 \
+	-D_FILE_OFFSET_BITS=64 -I. -I../../include/fh8852v100 \
 	-I../../../kernel/fh8626v100
 
 LIBS := libdsp.so libisp.so libispcore.so libmipi.so libvmm.so libadvapi.so \

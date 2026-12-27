@@ -8,11 +8,11 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "dsp.h"
+#include "map.h"
 
 /* What a channel keeps when nobody takes its stream */
 #define MAX_PACKETS	12
@@ -228,7 +228,7 @@ static int venc_set_jpeg(struct venc_chn *chn, const FH_VENC_RC_ATTR *attr)
 
 static int venc_map(struct venc_chn *chn, size_t size, uint32_t addr)
 {
-	void *map = mmap(NULL, size, PROT_READ, MAP_SHARED, chn->fd, addr);
+	void *map = map_shared(chn->fd, size, PROT_READ, addr);
 
 	if (map == MAP_FAILED) {
 		venc_close(chn);
@@ -686,8 +686,7 @@ EXPORT FH_SINT32 FH_VENC_Submit_ENC_Ex(FH_UINT32 chan, const FH_ENC_FRAME *frame
 		return CHAN_ERR;
 	if (!frame)
 		return PARAM_NULL;
-	if (mode != VPU_VOMODE_SCAN)
-		return NOT_SUPPORT;
+	(void)mode;
 
 	pic.luma = (uintptr_t)frame->lumma_addr;
 	pic.chroma = (uintptr_t)frame->chroma_addr;
