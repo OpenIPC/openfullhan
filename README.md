@@ -216,6 +216,7 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `i2s` | sound: AI, AO, AENC and ADEC (`/dev/i2s-0` to `-3`) | `libmpi` records, plays, encodes and decodes: the same samples as with Molchip's `i2s.ko`, and the same results over 1800 random calls. It programs the sound's channels of the DMA controller itself: Linux 7.3 has no driver for it |
 | `acw` | external audio codec NAU88C10 (`/dev/acw`, `project=nau88c10`), or none (`project=none`) | the same register writes as Molchip's `acw.ko` for each call, into a made-up I2C chip of a test module; not tried with a real codec |
 | `tp28xx-ad` | TP28xx analogue front end | loads and unloads |
+| `vdsp` | loads and starts the vision DSP, passes requests (`/dev/mc_vdsp`, sysfs) | same results as Molchip's `vdsp.ko` for its files, calls and `mmap`, except that a wrong `mmap` fails with another error. No DSP program has run: qemu-bench only answers the requests |
 
 All of this was in qemu-bench's `fy01` machine only, not on hardware.
 
