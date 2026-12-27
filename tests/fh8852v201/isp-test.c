@@ -162,6 +162,7 @@ static void settled(const char *name, int target)
 int main(int argc, char **argv)
 {
 	ISP_AWB_GAIN held;
+	ISP_NR3D_CFG nr;
 	struct isp_sensor_if *(*create)(void);
 	FH_UINT32 *bayer, addr, size;
 	struct isp_sensor_if *sensor;
@@ -264,6 +265,13 @@ int main(int argc, char **argv)
 	      held.u16Bgain < 600);
 	CHECK(awb_registerCallback(&(struct awb_callback) {
 		mockCb_setWbCfg, mockCb_setWbGain, mockCb_getWbGain }));
+	CHECK(API_ISP_GetNr3dCfg(&nr));
+	CHECK(!nr.bNR3DEn);
+	nr.bNR3DEn = 0;
+	CHECK(API_ISP_SetNr3dCfg(&nr));
+	run("let go", 1);
+	nr.bNR3DEn = 1;
+	CHECK(API_ISP_SetNr3dCfg(&nr));
 	run("let go", 1);
 	settled("let go", 116);
 	CHECK(API_ISP_DetectPicSize());

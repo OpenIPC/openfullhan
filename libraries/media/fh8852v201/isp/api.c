@@ -29,6 +29,7 @@ static ISP_BLC_ATTR blc_attr;
 static ISP_CONTRAST_CFG contrast_cfg;
 static ISP_BRIGHTNESS_CFG brightness_cfg;
 static ISP_NR3D_CFG nr3d_cfg;
+static bool nr3d_set;
 static CCM_TABLE ccm_table;
 static ISP_CCM_CFG ccm_hw;
 static bool sat_set, blc_set, contrast_set, brightness_set, ccm_set, ccm_hw_set;
@@ -266,6 +267,10 @@ static void set_look(void)
 	unsigned int node = 25 - __builtin_clz(gain);
 	unsigned int frac = ((uint64_t)(gain - (64 << node)) * 4) >> node, i;
 
+	if (!nr3d_set)
+		noise_default(&nr3d_cfg);
+	noise_update(&isp, &nr3d_cfg, gain);
+
 	l->sat = t->sat;
 	if (sat_set)
 		l->sat = sat_cfg.bGainMappingEn ?
@@ -320,6 +325,8 @@ static int start(void)
 	ret = xioctl(FH_ISP_PREPARE, NULL);
 	if (ret)
 		return ret;
+	if (xioctl(FH_ISP_FILTERS, &isp.filters))
+		isp.filters = 0;
 	memset(isp.stats, 0, 2 * STATS_SLOT_SIZE);
 	regs_init(&isp);
 	isp.slot = 0;
@@ -327,6 +334,7 @@ static int start(void)
 	isp.whole = false;
 	/* since differs from the number except by a rare chance */
 	isp.ends = xioctl(FH_ISP_WAIT, &ev) ? ~0U : ev.ends;
+	isp.begin = isp.ends + (isp.ends == ~0U);
 	ret = xioctl(FH_ISP_START, NULL);
 	if (ret)
 		return ret;
@@ -393,7 +401,7 @@ EXPORT FH_SINT32 API_ISP_Exit(FH_VOID)
 	if (sensor.cb && sensor.cb->deinit)
 		sensor.cb->deinit();
 	sat_set = blc_set = contrast_set = brightness_set = false;
-	ccm_set = ccm_hw_set = false;
+	ccm_set = ccm_hw_set = nr3d_set = false;
 	mirrored = flipped = false;
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -410,6 +418,8 @@ static void picture_ended(uint32_t ends)
 	bool whole = isp.whole;
 
 	isp.ends = ends;
+	isp.nr3d_mine = isp.nr3d_mine ||
+			ends - isp.begin >= FH_ISP_NR_PICTURES;
 	isp.slot ^= 1;
 	regs_stats_slot(&isp, isp.slot);
 	regs_apply(&isp, false);
@@ -756,12 +766,17 @@ EXPORT FH_SINT32 API_ISP_GetCcm2Cfg(ISP_CCM_CFG *pstCcmCfg)
 	return API_ISP_GetCcmHwCfg(pstCcmCfg);
 }
 
-/* The temporal filter is off: its settings are only kept */
+/*
+ * Of the temporal filter, if the driver has it on: the enable, the curve and
+ * its strength by gain, the ratio and the level. The rest is only kept.
+ */
 EXPORT FH_SINT32 API_ISP_GetNr3dCfg(ISP_NR3D_CFG *pstNr3dCfg)
 {
 	if (!pstNr3dCfg)
 		return FH_ERR_NULL_POINTER;
 	pthread_mutex_lock(&lock);
+	if (!nr3d_set)
+		noise_default(&nr3d_cfg);
 	*pstNr3dCfg = nr3d_cfg;
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -773,6 +788,7 @@ EXPORT FH_SINT32 API_ISP_SetNr3dCfg(ISP_NR3D_CFG *pstNr3dCfg)
 		return FH_ERR_NULL_POINTER;
 	pthread_mutex_lock(&lock);
 	nr3d_cfg = *pstNr3dCfg;
+	nr3d_set = true;
 	pthread_mutex_unlock(&lock);
 	return 0;
 }

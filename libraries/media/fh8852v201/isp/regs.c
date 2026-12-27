@@ -94,6 +94,7 @@ void regs_apply(struct isp *isp, bool all)
 		update(isp, YC_ADJUST, YC_ADJUST_MASK,
 		       min_u32(l->contrast, 0x3ff) |
 		       (uint32_t)(l->brightness & 0xff) << 16);
+	noise_apply(isp, all);
 	isp->applied = *l;
 }
 
@@ -108,6 +109,7 @@ void regs_init(struct isp *isp)
 		p[i] = lround(65535 * pow(i / (GAMMA_POINTS - 1.0), 1.7));
 	for (i = 0; i < GAMMA_POINTS; i += 2)
 		wr(isp, GAMMA + 2 * i, p[i] | p[i + 1] << 16);
+	noise_init(isp);
 	regs_stats_slot(isp, 0);
 	regs_apply(isp, true);
 }
