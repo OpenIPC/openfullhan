@@ -203,7 +203,7 @@ static u32 plan_gop(struct vrc *rc, enum vrc_type type)
 	u32 window = max(2 * c->gop, 4 * out_fps(c));
 
 	back = div_s64(rc->level * c->gop, window);
-	back = clamp(back, -all / 4, all * 2 / 5);
+	back = clamp(back, -div_s64(all, 4), div_s64(all * 2, 5));
 	all -= back;
 	rc->debt = 0;
 
@@ -213,7 +213,7 @@ static u32 plan_gop(struct vrc *rc, enum vrc_type type)
 				 2 * rc->nominal;
 		i = clamp(i, (s64)rc->nominal, div_s64(all, 2) + 1);
 		p = c->gop > 1 ? div_s64(all - i, c->gop - 1) : i;
-		rc->p_plan = clamp(p, (s64)rc->nominal / 8 + 1, (s64)rc->nominal * 4);
+		rc->p_plan = clamp(p, (s64)(rc->nominal / 8 + 1), (s64)rc->nominal * 4);
 		return i;
 	}
 
@@ -224,7 +224,7 @@ static u32 plan_gop(struct vrc *rc, enum vrc_type type)
 		if (c->gop > 1)
 			p = div_s64(all - i, c->gop - 1);
 	}
-	rc->p_plan = clamp(p, (s64)rc->nominal / 8 + 1, (s64)rc->nominal * 4);
+	rc->p_plan = clamp(p, (s64)(rc->nominal / 8 + 1), (s64)rc->nominal * 4);
 	return clamp(i, (s64)16, (s64)NOMINAL_MAX * 4);
 }
 
@@ -244,7 +244,7 @@ static u32 qp_i(struct vrc *rc)
 		from_p = rc->mean_qp - c->ip_delta * ONE;
 		qp = (qp + from_p) / 2;
 	}
-	step = rc->level > rc->nominal * (s64)out_fps(c) / 2 || rc->jump ? 12 : 4;
+	step = rc->level * 2 > rc->nominal * (s64)out_fps(c) || rc->jump ? 12 : 4;
 	return clamp(round_qp(qp), max(rc->qp_i - step, (s32)c->i_qp_min),
 		     min(rc->qp_i + step, (s32)c->i_qp_max));
 }
@@ -269,7 +269,7 @@ static u32 qp_p(struct vrc *rc)
 
 	/* Take back a tenth of the GOP's debt with each picture */
 	t = rc->p_plan - div_s64(rc->debt, 10);
-	rc->target = clamp(t, (s64)rc->p_plan / 3 + 1, (s64)rc->p_plan * 3);
+	rc->target = clamp(t, (s64)(rc->p_plan / 3 + 1), (s64)rc->p_plan * 3);
 	if (!rc->have_p)
 		return clamp(qp, (s32)c->p_qp_min, (s32)c->p_qp_max);
 

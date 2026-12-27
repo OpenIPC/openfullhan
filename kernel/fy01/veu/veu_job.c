@@ -41,6 +41,7 @@
 #define J_REFRESH	0x214
 #define J_REORDER	0x270
 #define J_CTU_ROWS	0x274
+#define J_ENTROPY	0x278	/* the size of the work buffer in 8 KiB, it seems */
 #define J_H264_STREAM	0x360
 #define J_H264_COUNT	0x384	/* POC, frame_num */
 #define J_H264_SLICE	0x388
@@ -74,7 +75,7 @@ static const struct word common_words[] = {
 	{ 0x0ac, 0x012c0096 }, { 0x0b0, 0x025801c2 }, { 0x0b4, 0x038402ee },
 	{ 0x0b8, 0x0400a020 }, { 0x0bc, 0x0801c050 }, { 0x0c0, 0x00200000 },
 	{ 0x0c4, 0xffff }, { 0x0d4, 0xffff0000 }, { 0x0e8, 0xffff },
-	{ 0x200, 0x00e2c000 }, { 0x204, 0x2424 }, { 0x208, 3 }, { 0x278, 0x40 },
+	{ 0x200, 0x00e2c000 }, { 0x204, 0x2424 }, { 0x208, 3 },
 };
 
 static const struct word h264_words[] = {
@@ -618,6 +619,7 @@ int veu_job(struct veu_chn *c, const struct veu_pic *pic, const struct veu_order
 	set(job, J_ROW_QP, BIT(24) | lo << 18 | hi << 12 | (o->intra ? 2 : 3));
 	set(job, J_TARGET, c->rc.target ?: c->cur_w * c->cur_h / 16);
 
+	set(job, J_ENTROPY, veu_common.only_h265 ? 0 : VEU_ENTROPY_SIZE >> 13);
 	if (h264) {
 		set(job, J_STREAM, rel(&win, veu_common.mem->phys));
 		set_h264(job, c, o, old_frame_num, rel(&win, stream));
