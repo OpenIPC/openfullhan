@@ -37,6 +37,9 @@
 #define VDI_IOCTL_GET_INSTANCE_NUM			_IO(VDI_IOCTL_MAGIC, 11)
 #define VDI_IOCTL_GET_REGISTER_INFO			_IO(VDI_IOCTL_MAGIC, 12)
 #define VDI_IOCTL_GET_FREE_MEM_SIZE			_IO(VDI_IOCTL_MAGIC, 13)
+/* Where frame buffers come from: 0 the module pools, 1 the channel's own */
+#define VDI_IOCTL_GET_VB_SOURCE				_IO(VDI_IOCTL_MAGIC, 14)
+#define VDI_IOCTL_SET_VB_SOURCE				_IO(VDI_IOCTL_MAGIC, 15)
 
 
 typedef struct vpudrv_buffer_t {
@@ -44,6 +47,9 @@ typedef struct vpudrv_buffer_t {
 	unsigned long phys_addr;
 	unsigned long base;							/* kernel logical address in use kernel */
 	unsigned long virt_addr;				/* virtual user space address */
+	unsigned int vb_blk;						/* the MPP pool block it is, or VB_INVALID */
+	int pool;								/* in: the pool to take it from, or -1 */
+	char name[16];							/* in: "vdec<channel>_<use>" */
 } vpudrv_buffer_t;
 
 typedef struct vpu_bit_firmware_info_t {

@@ -26,7 +26,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/uaccess.h>
-#include <linux/cdev.h>
+#include <linux/miscdevice.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
 #include <linux/vmalloc.h>
@@ -40,10 +40,13 @@
 #include "vduconfig.h"
 
 #include "vdu.h"
+#include "fybase.h"
+#include "sys.h"
+#include "media-mem.h"
 
 #define ENABLE_DEBUG_MSG
 #ifdef ENABLE_DEBUG_MSG
-#define DPRINTK(args...)		printk(KERN_INFO args);
+#define DPRINTK(args...)		pr_debug(args)
 #else
 #define DPRINTK(args...)
 #endif
@@ -59,21 +62,18 @@
 
 #ifdef VPU_SUPPORT_ISR
 /* if the driver want to disable and enable IRQ whenever interrupt asserted. */
-#define VPU_IRQ_CONTROL //weihu
+/* #define VPU_IRQ_CONTROL */
 #endif
 
 /* if the platform driver knows the name of this driver */
 /* VPU_PLATFORM_DEVICE_NAME */
 #define VPU_SUPPORT_PLATFORM_DRIVER_REGISTER	
 
-/* if this driver knows the dedicated video memory address */
-#define VPU_SUPPORT_RESERVED_VIDEO_MEMORY
 //#define CONFIG_PM //weihu
 
 #define VPU_PLATFORM_DEVICE_NAME "vdu_dev" //"vdec"
 #define VPU_CLK_NAME "vcodec"
-#define VPU_DEV_NAME "molchip_vdu"
-#define VDU_CLASS_NAME		"molchip_class_vdu"
+#define VPU_DEV_NAME "vdu"
 
 /* if the platform driver knows this driver */
 /* the definition of VPU_REG_BASE_ADDR and VPU_REG_SIZE are not meaningful */
@@ -121,14 +121,6 @@ typedef struct vpudrv_instance_pool_t {
 	unsigned char codecInstPool[MAX_NUM_INSTANCE][MAX_INST_HANDLE_SIZE];
 } vpudrv_instance_pool_t;
 
-#ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
-#	define VPU_INIT_VIDEO_MEMORY_SIZE_IN_BYTE (62*1024*1024)
-#	define VPU_DRAM_PHYSICAL_BASE 0x90000000 //weihu 
-#include "vmm.h"
-static video_mm_t s_vmem;
-static vpudrv_buffer_t s_video_memory = {0};
-#endif /*VPU_SUPPORT_RESERVED_VIDEO_MEMORY*/
-
 static int vpu_hw_reset(void);
 static void vpu_clk_disable(struct clk *clk);
 static int vpu_clk_enable(struct clk *clk);
@@ -139,10 +131,6 @@ static void vpu_clk_put(struct clk *clk);
 static vpudrv_buffer_t s_instance_pool = {0};
 static vpudrv_buffer_t s_common_memory = {0};
 static vpu_drv_context_t s_vpu_drv_context;
-static int s_vpu_major;
-static struct cdev s_vpu_cdev;
-static struct class *cls;
-static struct device *test_device;
 static struct clk *s_vpu_clk;
 static int s_vpu_open_ref_count;
 #ifdef VPU_SUPPORT_ISR
@@ -270,42 +258,106 @@ static u32	s_vpu_reg_store[MAX_NUM_VPU_CORE][64];
 #define	WriteVpu(addr, val)			*(volatile unsigned int *)(addr) = (unsigned int)val;
 
 
+/* ---- memory, from the MPP ---- */
+
+/* The user of the pools' blocks; the first four are other modules' */
+#define VB_UID_VDEC	4
+
+static unsigned int VBSource;
+module_param(VBSource, uint, 0644);
+MODULE_PARM_DESC(VBSource, "frame buffers from 0: the module pools, 1: the channel's own pool");
+
+/* The channel in "vdec<channel>_<use>", or -1 */
+static int vpu_buffer_chn(const vpudrv_buffer_t *vb)
+{
+	unsigned int chn;
+
+	if (sscanf(vb->name, "vdec%u", &chn) != 1 || chn >= MAX_NUM_INSTANCE)
+		return -1;
+	return chn;
+}
+
+/*
+ * Only the common buffer and the ones that libmpi names after a channel have a
+ * memory zone of their own; mmz stays empty, the default one, for others.
+ */
 static int vpu_alloc_dma_buffer(vpudrv_buffer_t *vb)
 {
+	struct mpp_chn chn = { .mod = FY_ID_VDEC };
+	char mmz[SYS_MMZ_NAME_LEN] = "";
+	int idx = -1;
+
 	if (!vb)
 		return -1;
 
-#ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
-	vb->phys_addr = (unsigned long)vmem_alloc(&s_vmem, vb->size, 0);
-	if ((unsigned long)vb->phys_addr  == (unsigned long)-1) {
-		printk(KERN_ERR "[VPUDRV] Physical memory allocation error size=%d\n", vb->size);
-		return -1;
+	vb->name[sizeof(vb->name) - 1] = 0;
+	vb->phys_addr = 0;
+	vb->base = 0;
+	vb->vb_blk = VB_INVALID;
+
+	if (vb == &s_common_memory) {
+		SYS_GetMmzName(&chn, mmz);
+	} else if (vb->pool >= 0) {
+		vb->vb_blk = VB_GetBlkByPoolId(vb->pool, VB_UID_VDEC);
+		if (vb->vb_blk == VB_INVALID)
+			goto fail;
+		if (VB_Handle2BlkSize(vb->vb_blk) < vb->size) {
+			FY_LOG(FY_LOG_ERR, FY_ID_VDEC, "pool %d has blocks of %u bytes, %s needs %u\n",
+			       vb->pool, VB_Handle2BlkSize(vb->vb_blk), vb->name, vb->size);
+			VB_UserSub(VB_Handle2PoolId(vb->vb_blk),
+				   VB_Handle2Phys(vb->vb_blk), VB_UID_VDEC);
+			vb->vb_blk = VB_INVALID;
+			goto fail;
+		}
+	} else {
+		idx = vpu_buffer_chn(vb);
 	}
 
-	vb->base = (unsigned long)(s_video_memory.base + (vb->phys_addr - s_video_memory.phys_addr));
-#else
-	vb->base = (unsigned long)dma_alloc_coherent(NULL, PAGE_ALIGN(vb->size), (dma_addr_t *) (&vb->phys_addr), GFP_DMA | GFP_KERNEL);
-	if ((void *)(vb->base) == NULL)	{
-		printk(KERN_ERR "[VPUDRV] Physical memory allocation error size=%d\n", vb->size);
-		return -1;
+	if (idx >= 0) {
+		bool frame = strstr(vb->name, "_fb");
+
+		chn.chn = idx;
+		SYS_GetMmzName(&chn, mmz);
+		if (frame && VBSource)	/* it had to come with a pool */
+			goto fail;
+		if (frame || (!strstr(vb->name, "_stream") && !strstr(vb->name, "_work")))
+			vb->vb_blk = VB_GetBlkBySizeAndModule(vb->size, VB_UID_VDEC, mmz);
+		if (frame && vb->vb_blk == VB_INVALID)
+			goto fail;
+		/* Leave larger blocks to the frames */
+		if (!frame && vb->vb_blk != VB_INVALID &&
+		    VB_Handle2BlkSize(vb->vb_blk) > vb->size) {
+			VB_UserSub(VB_Handle2PoolId(vb->vb_blk),
+				   VB_Handle2Phys(vb->vb_blk), VB_UID_VDEC);
+			vb->vb_blk = VB_INVALID;
+		}
 	}
-#endif
+
+	if (vb->vb_blk != VB_INVALID)
+		vb->phys_addr = VB_Handle2Phys(vb->vb_blk);
+	else
+		vb->phys_addr = CMPI_MmzMalloc(mmz, vb->name, vb->size);
+	if (!vb->phys_addr)
+		goto fail;
+	/* The kernel does not map it; user space takes base for "allocated" */
+	vb->base = vb->phys_addr;
 	return 0;
-}
 
+fail:
+	FY_LOG(FY_LOG_ERR, FY_ID_VDEC, "no memory for %s, %u bytes, pool %d\n",
+	       vb->name, vb->size, vb->pool);
+	return -1;
+}
 
 static void vpu_free_dma_buffer(vpudrv_buffer_t *vb)
 {
-	if (!vb)
+	if (!vb || !vb->base)
 		return;
 
-#ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
-	if (vb->base)
-		vmem_free(&s_vmem, vb->phys_addr, 0);
-#else
-	if (vb->base)
-		dma_free_coherent(0, PAGE_ALIGN(vb->size), (void *)vb->base, vb->phys_addr);
-#endif
+	if (vb->vb_blk != VB_INVALID)
+		VB_UserSub(VB_Handle2PoolId(vb->vb_blk), vb->phys_addr, VB_UID_VDEC);
+	else
+		CMPI_MmzFree(vb->phys_addr, NULL);
 }
 
 static int vpu_free_instances(struct file *filp)
@@ -648,6 +700,7 @@ static long vpu_ioctl(struct file *filp, u_int cmd, u_long arg)
 				}
 				ret = copy_to_user((void __user *)arg, &(vbp->vb), sizeof(vpudrv_buffer_t));
 				if (ret) {
+					vpu_free_dma_buffer(&vbp->vb);
 					kfree(vbp);
 					ret = -EFAULT;
 					up(&s_vpu_sem);
@@ -678,19 +731,18 @@ static long vpu_ioctl(struct file *filp, u_int cmd, u_long arg)
 					return -EACCES;
 				}
 
-				if (vb.base)
-					vpu_free_dma_buffer(&vb);
-
-				spin_lock(&s_vpu_lock);
+				/* s_vpu_sem keeps the list; free what we gave, whatever vb says */
 				list_for_each_entry_safe(vbp, n, &s_vbp_head, list)
 				{
 					if (vbp->vb.base == vb.base) {
+						vpu_free_dma_buffer(&vbp->vb);
+						spin_lock(&s_vpu_lock);
 						list_del(&vbp->list);
+						spin_unlock(&s_vpu_lock);
 						kfree(vbp);
 						break;
 					}
 				}
-				spin_unlock(&s_vpu_lock);
 
 				up(&s_vpu_sem);
 			}
@@ -700,17 +752,7 @@ static long vpu_ioctl(struct file *filp, u_int cmd, u_long arg)
 		break;
 	case VDI_IOCTL_GET_RESERVED_VIDEO_MEMORY_INFO:
 		{
-#ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
-			DPRINTK("[VPUDRV][+]VDI_IOCTL_GET_RESERVED_VIDEO_MEMORY_INFO\n");
-			if (s_video_memory.base != 0) {
-				ret = copy_to_user((void __user *)arg, &s_video_memory, sizeof(vpudrv_buffer_t));
-				if (ret != 0)
-					ret = -EFAULT;
-			} else {
-				ret = -EFAULT;
-			}
-			DPRINTK("[VPUDRV][-]VDI_IOCTL_GET_RESERVED_VIDEO_MEMORY_INFO\n");
-#endif
+			/* There is none: the MPP has the memory */
 		}
 		break;
 
@@ -736,6 +778,8 @@ static long vpu_ioctl(struct file *filp, u_int cmd, u_long arg)
  
 #ifdef SUPPORT_MULTI_INST_INTR
 			intr_inst_index = info.intr_inst_index;
+			if (intr_inst_index >= MAX_NUM_INSTANCE)
+				return -EINVAL;
 			DPRINTK("[VPUDRV][+]intr_inst_index=%d\n",info.intr_inst_index);//weihu
 
 
@@ -843,8 +887,11 @@ INTERRUPT_REMAIN_IN_QUEUE:
 					if (ret != 0)
 						ret = -EFAULT;
 				} else {
-					ret = copy_from_user(&s_instance_pool, (vpudrv_buffer_t *)arg, sizeof(vpudrv_buffer_t));
+					vpudrv_buffer_t vb;
+
+					ret = copy_from_user(&vb, (vpudrv_buffer_t *)arg, sizeof(vpudrv_buffer_t));
 					if (ret == 0) {
+					s_instance_pool = vb;
 	#ifdef USE_VMALLOC_FOR_INSTANCE_POOL_MEMORY
 					s_instance_pool.size = PAGE_ALIGN(s_instance_pool.size);
 					s_instance_pool.base = (unsigned long)vmalloc(s_instance_pool.size);
@@ -879,24 +926,24 @@ INTERRUPT_REMAIN_IN_QUEUE:
 	case VDI_IOCTL_GET_COMMON_MEMORY:
 		{
             DPRINTK("[VPUDRV][+]VDI_IOCTL_GET_COMMON_MEMORY\n");
-			if (s_common_memory.base != 0) {
-				ret = copy_to_user((void __user *)arg, &s_common_memory, sizeof(vpudrv_buffer_t));
-				if (ret != 0)
-					ret = -EFAULT;
-			} else {
-				ret = copy_from_user(&s_common_memory, (vpudrv_buffer_t *)arg, sizeof(vpudrv_buffer_t));
-				if (ret == 0) {
-					if (vpu_alloc_dma_buffer(&s_common_memory) != -1) {
-						ret = copy_to_user((void __user *)arg, &s_common_memory, sizeof(vpudrv_buffer_t));
-						if (ret == 0) {
-							/* success to get memory for common memory */
-							break;
-						}
-					}
-				}
+			ret = down_interruptible(&s_vpu_sem);
+			if (ret)
+				break;
+			if (!s_common_memory.base) {
+				vpudrv_buffer_t vb;
 
-				ret = -EFAULT;
+				if (copy_from_user(&vb, (void __user *)arg, sizeof(vb))) {
+					up(&s_vpu_sem);
+					return -EFAULT;
+				}
+				s_common_memory = vb;
+				if (vpu_alloc_dma_buffer(&s_common_memory) == -1)
+					ret = -EFAULT;
 			}
+			/* It stays for the next caller also when this one cannot have it */
+			if (!ret && copy_to_user((void __user *)arg, &s_common_memory, sizeof(vpudrv_buffer_t)))
+				ret = -EFAULT;
+			up(&s_vpu_sem);
 			DPRINTK("[VPUDRV][-]VDI_IOCTL_GET_COMMON_MEMORY\n");
 		}
 		break;
@@ -905,17 +952,23 @@ INTERRUPT_REMAIN_IN_QUEUE:
 			vpudrv_inst_info_t inst_info;
 			vpudrv_instanace_list_t *vil, *n;
 
+			if (copy_from_user(&inst_info, (vpudrv_inst_info_t *)arg, sizeof(vpudrv_inst_info_t)))
+				return -EFAULT;
+			if (inst_info.inst_idx >= MAX_NUM_INSTANCE || inst_info.core_idx >= MAX_NUM_VPU_CORE)
+				return -EINVAL;
+
 			vil = kzalloc(sizeof(*vil), GFP_KERNEL);
 			if (!vil)
 				return -ENOMEM;
-
-			if (copy_from_user(&inst_info, (vpudrv_inst_info_t *)arg, sizeof(vpudrv_inst_info_t)))
-				return -EFAULT;
 
 			vil->inst_idx = inst_info.inst_idx;
 			vil->core_idx = inst_info.core_idx;
 			vil->filp = filp;
 
+			if (down_interruptible(&s_vpu_sem)) {
+				kfree(vil);
+				return -EINTR;
+			}
 			spin_lock(&s_vpu_lock);
 			list_add(&vil->list, &s_inst_list_head);
 
@@ -931,11 +984,11 @@ INTERRUPT_REMAIN_IN_QUEUE:
 			spin_unlock(&s_vpu_lock);
 
 			s_vpu_open_ref_count++; /* flag just for that vpu is in opened or closed */
+			up(&s_vpu_sem);
 
-			if (copy_to_user((void __user *)arg, &inst_info, sizeof(vpudrv_inst_info_t))) {
-                                kfree(vil);
+			/* It is open all the same; vpu_release() closes it */
+			if (copy_to_user((void __user *)arg, &inst_info, sizeof(vpudrv_inst_info_t)))
 				return -EFAULT;
-                        }
 
 			DPRINTK("[VPUDRV] VDI_IOCTL_OPEN_INSTANCE core_idx=%d, inst_idx=%d, s_vpu_open_ref_count=%d, inst_open_count=%d\n", (int)inst_info.core_idx, (int)inst_info.inst_idx, s_vpu_open_ref_count, inst_info.inst_open_count);
 		}
@@ -949,12 +1002,15 @@ INTERRUPT_REMAIN_IN_QUEUE:
 			if (copy_from_user(&inst_info, (vpudrv_inst_info_t *)arg, sizeof(vpudrv_inst_info_t)))
 				return -EFAULT;
 
+			if (down_interruptible(&s_vpu_sem))
+				return -EINTR;
 			spin_lock(&s_vpu_lock);
 			list_for_each_entry_safe(vil, n, &s_inst_list_head, list)
 			{
 				if (vil->inst_idx == inst_info.inst_idx && vil->core_idx == inst_info.core_idx) {
 					list_del(&vil->list);
 					kfree(vil);
+					s_vpu_open_ref_count--; /* flag just for that vpu is in opened or closed */
 					break;
 				}
 			}
@@ -966,11 +1022,12 @@ INTERRUPT_REMAIN_IN_QUEUE:
 					inst_info.inst_open_count++;
 			}
 #ifdef SUPPORT_MULTI_INST_INTR
-			kfifo_reset(&s_interrupt_pending_q[inst_info.inst_idx]);
+			if (inst_info.inst_idx < MAX_NUM_INSTANCE)
+				kfifo_reset(&s_interrupt_pending_q[inst_info.inst_idx]);
 #endif
 			spin_unlock(&s_vpu_lock);
 
-			s_vpu_open_ref_count--; /* flag just for that vpu is in opened or closed */
+			up(&s_vpu_sem);
 
 			if (copy_to_user((void __user *)arg, &inst_info, sizeof(vpudrv_inst_info_t)))
 				return -EFAULT;
@@ -984,9 +1041,8 @@ INTERRUPT_REMAIN_IN_QUEUE:
 			vpudrv_instanace_list_t *vil, *n;
 			DPRINTK("[VPUDRV][+]VDI_IOCTL_GET_INSTANCE_NUM\n");
 
-			ret = copy_from_user(&inst_info, (vpudrv_inst_info_t *)arg, sizeof(vpudrv_inst_info_t));
-			if (ret != 0)
-				break;
+			if (copy_from_user(&inst_info, (vpudrv_inst_info_t *)arg, sizeof(vpudrv_inst_info_t)))
+				return -EFAULT;
 
 			spin_lock(&s_vpu_lock);
 			inst_info.inst_open_count = 0;
@@ -997,7 +1053,8 @@ INTERRUPT_REMAIN_IN_QUEUE:
 			}
 			spin_unlock(&s_vpu_lock);
 
-			ret = copy_to_user((void __user *)arg, &inst_info, sizeof(vpudrv_inst_info_t));
+			if (copy_to_user((void __user *)arg, &inst_info, sizeof(vpudrv_inst_info_t)))
+				ret = -EFAULT;
 
 			DPRINTK("[VPUDRV] VDI_IOCTL_GET_INSTANCE_NUM core_idx=%d, inst_idx=%d, open_count=%d\n", (int)inst_info.core_idx, (int)inst_info.inst_idx, inst_info.inst_open_count);
 
@@ -1015,6 +1072,18 @@ INTERRUPT_REMAIN_IN_QUEUE:
 			if (ret != 0)
 				ret = -EFAULT;
 			DPRINTK("[VPUDRV][-]VDI_IOCTL_GET_REGISTER_INFO s_vpu_register.phys_addr==0x%lx, s_vpu_register.virt_addr=0x%lx, s_vpu_register.size=%d\n", s_vpu_register.phys_addr , s_vpu_register.virt_addr, s_vpu_register.size);
+		}
+		break;
+	case VDI_IOCTL_GET_VB_SOURCE:
+		ret = put_user(VBSource, (unsigned int __user *)arg);
+		break;
+	case VDI_IOCTL_SET_VB_SOURCE:
+		{
+			int source;
+
+			if (get_user(source, (int __user *)arg))
+				return -EFAULT;
+			VBSource = clamp(source, 0, 1);
 		}
 		break;
 	default:
@@ -1052,6 +1121,7 @@ static ssize_t vpu_write(struct file *filp, const char __user *buf, size_t len, 
 
 		if (copy_from_user(bit_firmware_info, buf, len)) {
 			printk(KERN_ERR "[VPUDRV] vpu_write copy_from_user error for bit_firmware_info\n");
+			kfree(bit_firmware_info);
 			return -EFAULT;
 		}
 
@@ -1059,8 +1129,9 @@ static ssize_t vpu_write(struct file *filp, const char __user *buf, size_t len, 
 			DPRINTK("[VPUDRV] vpu_write set bit_firmware_info coreIdx=0x%x, reg_base_offset=0x%x size=0x%x, bit_code[0]=0x%x\n",
 			bit_firmware_info->core_idx, (int)bit_firmware_info->reg_base_offset, bit_firmware_info->size, bit_firmware_info->bit_code[0]);
 
-			if (bit_firmware_info->core_idx > MAX_NUM_VPU_CORE) {
+			if (bit_firmware_info->core_idx >= MAX_NUM_VPU_CORE) {
 				printk(KERN_ERR "[VPUDRV] vpu_write coreIdx[%d] is exceeded than MAX_NUM_VPU_CORE[%d]\n", bit_firmware_info->core_idx, MAX_NUM_VPU_CORE);
+				kfree(bit_firmware_info);
 				return -ENODEV;
 			}
 
@@ -1078,14 +1149,15 @@ static ssize_t vpu_write(struct file *filp, const char __user *buf, size_t len, 
 
 static int vpu_release(struct inode *inode, struct file *filp)
 {
-    int ret = 0;
 	u32 open_count;
 #ifdef SUPPORT_MULTI_INST_INTR
 	int i;
 #endif
     DPRINTK("[VPUDRV] vpu_release\n");
 
-    if ((ret = down_interruptible(&s_vpu_sem)) == 0) {
+	/* Nobody calls this again after a signal, so do not take one */
+	down(&s_vpu_sem);
+	{
 
         /* found and free the not handled buffer by user applications */
         vpu_free_buffers(filp);
@@ -1139,12 +1211,23 @@ static int vpu_map_to_register(struct file *fp, struct vm_area_struct *vm)
 	vm_flags_set(vm, VM_IO | VM_RESERVED);
 	vm->vm_page_prot = pgprot_noncached(vm->vm_page_prot);
 	pfn = s_vpu_register.phys_addr >> PAGE_SHIFT;
+	if (vm->vm_end - vm->vm_start > PAGE_ALIGN(s_vpu_register.size))
+		return -EINVAL;
 
 	return remap_pfn_range(vm, vm->vm_start, pfn, vm->vm_end-vm->vm_start, vm->vm_page_prot) ? -EAGAIN : 0;
 }
 
 static int vpu_map_to_physical_memory(struct file *fp, struct vm_area_struct *vm)
 {
+	unsigned long size = vm->vm_end - vm->vm_start, offset;
+	fyl_mmb_t *mmb = NULL;
+
+	/* Only media memory */
+	if (vm->vm_pgoff <= PHYS_PFN(U32_MAX))
+		mmb = fyl_mmb_getby_phys_2(PFN_PHYS(vm->vm_pgoff), &offset);
+	if (!mmb || size > PAGE_ALIGN(mmb->length) - offset)
+		return -EPERM;
+
 	vm_flags_set(vm, VM_IO | VM_RESERVED);
 	vm->vm_page_prot = pgprot_noncached(vm->vm_page_prot);
 
@@ -1160,6 +1243,8 @@ static int vpu_map_to_instance_pool_memory(struct file *fp, struct vm_area_struc
 	char *vmalloc_area_ptr = (char *)s_instance_pool.base;  
 	unsigned long pfn;  
 
+	if (!s_instance_pool.base || length > s_instance_pool.size)
+		return -EINVAL;
 	vm_flags_set(vm, VM_RESERVED);
 
 	/* loop over all pages, map it page individually */  
@@ -1208,185 +1293,111 @@ static int vpu_mmap(struct file *fp, struct vm_area_struct *vm)
 #endif
 }
 
-struct file_operations vpu_fops = {
+static const struct file_operations vpu_fops = {
 	.owner = THIS_MODULE,
 	.open = vpu_open,
 	.read = vpu_read,
 	.write = vpu_write,
-	/*.ioctl = vpu_ioctl, // for kernel 2.6.9 of C&M*/
 	.unlocked_ioctl = vpu_ioctl,
 	.release = vpu_release,
 	.fasync = vpu_fasync,
 	.mmap = vpu_mmap,
 };
 
+static struct miscdevice vdu_device = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = VPU_DEV_NAME,
+	.fops = &vpu_fops,
+};
+
+/* ---- the MPP's view of the module ---- */
+
+static int vdu_proc_show(struct seq_file *m, void *v)
+{
+	unsigned int cnt;
+
+	spin_lock(&s_vpu_lock);
+	cnt = list_count_nodes(&s_inst_list_head);
+	spin_unlock(&s_vpu_lock);
+
+	seq_puts(m, "\n[VDU] Version:[openfullhan]\n\n");
+	seq_printf(m, "[VDU] VBSource: %u (0: ModVB; 1: Private VB; other: invalid)\n\n", VBSource);
+	seq_printf(m, "[VDU] Opened Instance Number: %u\n", cnt);
+	if (s_common_memory.base)
+		seq_printf(m, "[VDU] %s size: %u\n", s_common_memory.name, s_common_memory.size);
+	return 0;
+}
+
+static int vdu_mod_init(void *data)
+{
+	return 0;
+}
+
+static void vdu_mod_exit(void)
+{
+}
+
+static u32 vdu_mod_ver(void)
+{
+	return FY_VERSION_MAGIC;
+}
+
+static struct umap_module vdu_module = {
+	.owner = THIS_MODULE,
+	.name = "vdec",
+	.id = FY_ID_VDEC,
+	.init = vdu_mod_init,
+	.exit = vdu_mod_exit,
+	.ver_checker = vdu_mod_ver,
+};
 
 static int vpu_probe(struct platform_device *pdev)
 {
-	int err = 0;
-	struct resource *res = NULL;
 	struct device *dev = &pdev->dev;
+	struct resource *res;
+	void __iomem *base;
+	int err;
 
-	dev_info(dev, "probe start\n");
-
-	if (pdev)
-		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (res) {/* if platform driver is implemented */
-		s_vpu_register.phys_addr = res->start;
-		s_vpu_register.virt_addr = (unsigned long)ioremap(res->start, res->end - res->start);
-		s_vpu_register.size = res->end - res->start;
-		DPRINTK("[VPUDRV] : vpu base address get from platform driver physical base addr==0x%lx, virtual base=0x%lx\n", s_vpu_register.phys_addr , s_vpu_register.virt_addr);
-	} else {
-		s_vpu_register.phys_addr = VPU_REG_BASE_ADDR;
-		s_vpu_register.virt_addr = (unsigned long)ioremap(s_vpu_register.phys_addr, VPU_REG_SIZE);
-		s_vpu_register.size = VPU_REG_SIZE;
-		DPRINTK("[VPUDRV] : vpu base address get from defined value physical base addr==0x%lx, virtual base=0x%lx\n", s_vpu_register.phys_addr, s_vpu_register.virt_addr);
-
-	}
-
-	/* get the major number of the character device */
-	if ((alloc_chrdev_region(&s_vpu_major, 0, 1, VPU_DEV_NAME)) < 0) {
-		err = -EBUSY;
-		dev_err(dev, "could not allocate major number\n");
-		goto ERROR_PROVE_DEVICE;
-	}
-	dev_info(dev, "SUCCESS alloc_chrdev_region\n");
-
-	/* initialize the device structure and register the device with the kernel */
-	cdev_init(&s_vpu_cdev, &vpu_fops);
-	if ((cdev_add(&s_vpu_cdev, s_vpu_major, 1)) < 0) {
-		err = -EBUSY;
-		dev_err(dev, "could not allocate chrdev\n");
-
-		goto ERROR_PROVE_DEVICE;
-	}
-
-	cls = class_create(VDU_CLASS_NAME);
-	if (IS_ERR(cls)) {
-        dev_err(dev, "unable to create %s\n", VDU_CLASS_NAME);
-		return -EBUSY;
-	}
-
-	test_device = device_create(cls, NULL, s_vpu_major, NULL, VPU_DEV_NAME);
-	if (IS_ERR(test_device)) {
-		return -EBUSY;
-	}
-	if (pdev)
-		s_vpu_clk = vpu_clk_get(&pdev->dev);
-	else
-		s_vpu_clk = vpu_clk_get(NULL);
-
-	if (!s_vpu_clk)
-		dev_err(dev, "not support clock controller.\n");
-	else
-		dev_info(dev, "get clock controller s_vpu_clk=%p\n", s_vpu_clk);
-
-#ifdef VPU_SUPPORT_CLOCK_CONTROL
-#else
-	vpu_clk_enable(s_vpu_clk);
-#endif
-
-#ifdef VPU_SUPPORT_ISR
-#ifdef VPU_SUPPORT_PLATFORM_DRIVER_REGISTER
-    
-	//struct device_node *np = of_find_compatible_node(NULL, NULL, "cm-vpu");
-	//struct platform_device *pdevt = of_find_device_by_node(np);
-		
+	base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(base))
+		return PTR_ERR(base);
+	s_vpu_register.phys_addr = res->start;
+	s_vpu_register.virt_addr = (unsigned long)base;
+	s_vpu_register.size = resource_size(res);
 
 	s_vpu_irq = platform_get_irq(pdev, 0);
-	if (s_vpu_irq < 0) {
-		err = s_vpu_irq;
-		goto ERROR_PROVE_DEVICE;
-	}
-#else
-	dev_info(dev, "irq number get from defined value irq=0x%x\n", s_vpu_irq);
-#endif
+	if (s_vpu_irq < 0)
+		return s_vpu_irq;
 
-	err = request_irq(s_vpu_irq, vpu_irq_handler, 0, VPU_PLATFORM_DEVICE_NAME, (void *)(&s_vpu_drv_context));//"VPU_CODEC_IRQ"
-	if (err) {
-		dev_err(dev, "fail to register interrupt handler\n");
-		goto ERROR_PROVE_DEVICE;
-	}
-#endif
+	s_vpu_clk = vpu_clk_get(dev);
+	if (IS_ERR(s_vpu_clk))
+		dev_dbg(dev, "no %s clock\n", VPU_CLK_NAME);
+	vpu_clk_enable(s_vpu_clk);
 
-
-#ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
-	s_video_memory.size = VPU_INIT_VIDEO_MEMORY_SIZE_IN_BYTE;
-	s_video_memory.phys_addr = VPU_DRAM_PHYSICAL_BASE;
-	s_video_memory.base = (unsigned long)ioremap(s_video_memory.phys_addr, PAGE_ALIGN(s_video_memory.size));
-	if (!s_video_memory.base) {
-		dev_err(dev, "fail to remap video memory physical phys_addr==0x%lx, base==0x%lx, size=%d\n", s_video_memory.phys_addr, s_video_memory.base, (int)s_video_memory.size);
-		goto ERROR_PROVE_DEVICE;
-	}
-
-	if (vmem_init(&s_vmem, s_video_memory.phys_addr, s_video_memory.size) < 0) {
-		dev_err(dev, "fail to init vmem system\n");
-		goto ERROR_PROVE_DEVICE;
-	}
-	dev_info(dev, "success to probe vpu device with reserved video memory phys_addr==0x%lx, base = =0x%lx\n", s_video_memory.phys_addr, s_video_memory.base);
-#else
-	dev_info(dev, "success to probe vpu device with non reserved video memory\n");
-#endif
-
+	err = request_irq(s_vpu_irq, vpu_irq_handler, 0, VPU_PLATFORM_DEVICE_NAME,
+			  &s_vpu_drv_context);
+	if (err)
+		goto err_clk;
+	err = misc_register(&vdu_device);
+	if (err)
+		goto err_irq;
 	return 0;
 
-ERROR_PROVE_DEVICE:
-
-	if (s_vpu_major)
-		unregister_chrdev_region(s_vpu_major, 1);
-
-	if (s_vpu_register.virt_addr)
-		iounmap((void *)s_vpu_register.virt_addr);
-
+err_irq:
+	free_irq(s_vpu_irq, &s_vpu_drv_context);
+err_clk:
+	vpu_clk_disable(s_vpu_clk);
+	vpu_clk_put(s_vpu_clk);
 	return err;
 }
 
+/* The files hold the module, so nothing is open and no buffer is left here */
 static void vpu_remove(struct platform_device *pdev)
 {
-	dev_info(&pdev->dev, "vpu_remove\n");
-#ifdef VPU_SUPPORT_PLATFORM_DRIVER_REGISTER
-
-	if (s_instance_pool.base) {
-#ifdef USE_VMALLOC_FOR_INSTANCE_POOL_MEMORY
-		vfree((const void *)s_instance_pool.base);
-#else		
-		vpu_free_dma_buffer(&s_instance_pool);
-#endif
-		s_instance_pool.base = 0;
-	}
-
-	if (s_common_memory.base) {
-		vpu_free_dma_buffer(&s_common_memory);
-		s_common_memory.base = 0;
-	}
-
-#ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
-	if (s_video_memory.base) {
-		iounmap((void *)s_video_memory.base);		
-		s_video_memory.base = 0;
-		vmem_exit(&s_vmem);
-	}
-#endif
-
-	device_destroy(cls, s_vpu_major);
-	class_destroy(cls);
-	if (s_vpu_major > 0) {
-		cdev_del(&s_vpu_cdev);
-		unregister_chrdev_region(s_vpu_major, 1);
-		s_vpu_major = 0;
-	}
-
-#ifdef VPU_SUPPORT_ISR
-	if (s_vpu_irq)
-		free_irq(s_vpu_irq, &s_vpu_drv_context);
-#endif
-
-	if (s_vpu_register.virt_addr)
-		iounmap((void *)s_vpu_register.virt_addr);
-
+	misc_deregister(&vdu_device);
+	free_irq(s_vpu_irq, &s_vpu_drv_context);
+	vpu_clk_disable(s_vpu_clk);
 	vpu_clk_put(s_vpu_clk);
-
-#endif /*VPU_SUPPORT_PLATFORM_DRIVER_REGISTER*/
 }
 
 #ifdef CONFIG_PM
@@ -1631,109 +1642,55 @@ static struct platform_driver vpu_driver = {
 };
 #endif /* VPU_SUPPORT_PLATFORM_DRIVER_REGISTER */
 
+#define MAX_INTERRUPT_QUEUE (16*MAX_NUM_INSTANCE)
+
+static void vpu_free_queues(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_NUM_INSTANCE; i++)
+		kfifo_free(&s_interrupt_pending_q[i]);
+}
+
 static int __init vpu_init(void)
 {
-	int res;
-#ifdef SUPPORT_MULTI_INST_INTR
-	int i;
-#endif
+	int i, res;
 
-#ifdef SUPPORT_MULTI_INST_INTR
-	for (i=0; i<MAX_NUM_INSTANCE; i++) {
+	VBSource = min(VBSource, 1u);
+	for (i = 0; i < MAX_NUM_INSTANCE; i++) {
 		init_waitqueue_head(&s_interrupt_wait_q[i]);
+		res = kfifo_alloc(&s_interrupt_pending_q[i], MAX_INTERRUPT_QUEUE*sizeof(u32), GFP_KERNEL);
+		if (res)
+			goto err_queues;
 	}
 
-	for (i=0; i<MAX_NUM_INSTANCE; i++) {
-#define MAX_INTERRUPT_QUEUE (16*MAX_NUM_INSTANCE)		
-		res = kfifo_alloc(&s_interrupt_pending_q[i], MAX_INTERRUPT_QUEUE*sizeof(u32), GFP_KERNEL);            	
-		if (res) {
-			DPRINTK("[VPUDRV] kfifo_alloc failed 0x%x\n", res);
-		}
-	}
-#else
-	init_waitqueue_head(&s_interrupt_wait_q);
-#endif
-	s_common_memory.base = 0;
-	s_instance_pool.base = 0;
-#ifdef VPU_SUPPORT_PLATFORM_DRIVER_REGISTER
+	res = -EBUSY;
+	if (CMPI_RegisterModule(&vdu_module))
+		goto err_queues;
+	res = -ENOMEM;
+	if (!CMPI_CreateProc(VPU_DEV_NAME, vdu_proc_show, NULL))
+		goto err_module;
 	res = platform_driver_register(&vpu_driver);
-#else
-	res = vpu_probe(NULL);
-#endif  /* VPU_SUPPORT_PLATFORM_DRIVER_REGISTER */
+	if (res)
+		goto err_proc;
+	return 0;
 
+err_proc:
+	CMPI_RemoveProc(VPU_DEV_NAME);
+err_module:
+	CMPI_UnRegisterModule(FY_ID_VDEC);
+err_queues:
+	vpu_free_queues();
 	return res;
-
 }
 
 static void __exit vpu_exit(void)
 {
-#ifdef VPU_SUPPORT_PLATFORM_DRIVER_REGISTER
 	platform_driver_unregister(&vpu_driver);
-
-#else /* VPU_SUPPORT_PLATFORM_DRIVER_REGISTER */
-
-#ifdef VPU_SUPPORT_CLOCK_CONTROL
-#else
-	vpu_clk_disable(s_vpu_clk);
-#endif
-	vpu_clk_put(s_vpu_clk);
-
-	if (s_instance_pool.base) {
-#ifdef USE_VMALLOC_FOR_INSTANCE_POOL_MEMORY
-		vfree((const void *)s_instance_pool.base);
-#else			
-		vpu_free_dma_buffer(&s_instance_pool);
-#endif
-		s_instance_pool.base = 0;
-	}
-
-	if (s_common_memory.base) {
-		vpu_free_dma_buffer(&s_common_memory);
-		s_common_memory.base = 0;
-	}
-
-#ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
-	if (s_video_memory.base) {
-		iounmap((void *)s_video_memory.base);
-		s_video_memory.base = 0;
-
-		vmem_exit(&s_vmem);
-	}
-#endif
-
-	if (s_vpu_major > 0) {
-		cdev_del(&s_vpu_cdev);
-		unregister_chrdev_region(s_vpu_major, 1);
-		s_vpu_major = 0;
-	}
-
-#ifdef VPU_SUPPORT_ISR
-	if (s_vpu_irq)
-		free_irq(s_vpu_irq, &s_vpu_drv_context);
-#endif
-
-#ifdef SUPPORT_MULTI_INST_INTR
-	{
-		int i;
-		for (i=0; i<MAX_NUM_INSTANCE; i++) {
-			kfifo_free(&s_interrupt_pending_q[i]);
-		}
-	}
-#endif
-
-	if (s_vpu_register.virt_addr) {
-		iounmap((void *)s_vpu_register.virt_addr);
-		s_vpu_register.virt_addr = 0x00;
-	}
-
-#endif /* VPU_SUPPORT_PLATFORM_DRIVER_REGISTER */
-
-	return;
+	CMPI_RemoveProc(VPU_DEV_NAME);
+	CMPI_UnRegisterModule(FY_ID_VDEC);
+	vpu_free_queues();
 }
-
-
-
-
 
 module_init(vpu_init);
 module_exit(vpu_exit);

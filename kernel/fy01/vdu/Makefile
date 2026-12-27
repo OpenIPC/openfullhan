@@ -1,3 +1,4 @@
-mc-vdu-y += vdu.o
+ccflags-y += -I$(src)/../fybase -I$(src)/../sys -I$(src)/../fy_media -I$(src)/../mmz
 
-obj-m += mc-vdu.o
+# libmpi reads /sys/module/vdu/parameters/
+obj-m += vdu.o

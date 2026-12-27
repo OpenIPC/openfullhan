@@ -52,7 +52,7 @@
 
 
 #define MAX_INST_HANDLE_SIZE            48              /* DO NOT CHANGE THIS VALUE */
-#define MAX_NUM_INSTANCE                8       //weihu
+#define MAX_NUM_INSTANCE                32      /* as libmpi */
 #define MAX_NUM_VPU_CORE                1
 #define MAX_NUM_VCORE                   1
 
