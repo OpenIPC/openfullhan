@@ -76,7 +76,7 @@ static int channel(int c, int frames, int slow, int w, int h, const char *name)
 		frame.luma = pic.luma;
 		frame.chroma = pic.chroma;
 		h264_header(out, &frame, i, 12, w, h, cfg.width, cfg.height);
-		if (ioctl(fd, FH_ENC_FRAME, &frame))
+		if (ioctl(fd, FH_ENC_PICTURE, &frame))
 			die("encode");
 		fwrite(stream + FH_ENC_NAL_OFFSET, 1, frame.bytes, out);
 		bytes += frame.bytes;

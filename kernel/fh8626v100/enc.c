@@ -530,7 +530,7 @@ long fh_enc_ioctl(struct fh_media_file *file, unsigned int cmd,
 	switch (cmd) {
 	case FH_ENC_CONFIG:
 		return fh_enc_config(file, arg);
-	case FH_ENC_FRAME:
+	case FH_ENC_PICTURE:
 		return fh_enc_frame(file, arg);
 	default:
 		return -ENOTTY;

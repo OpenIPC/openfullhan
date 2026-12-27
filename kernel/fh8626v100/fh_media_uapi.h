@@ -110,7 +110,7 @@ struct fh_vpu_frame {
 
 #define FH_MEDIA_ALLOC		_IOWR('F', 0x00, struct fh_media_buf)
 #define FH_ENC_CONFIG		_IOWR('F', 0x10, struct fh_enc_config)
-#define FH_ENC_FRAME		_IOWR('F', 0x11, struct fh_enc_frame)
+#define FH_ENC_PICTURE		_IOWR('F', 0x11, struct fh_enc_frame)
 #define FH_CSI_CLOCK		_IOW('F', 0x20, __u32)
 #define FH_CSI_START		_IOW('F', 0x21, struct fh_csi_config)
 #define FH_CSI_STOP		_IO('F', 0x22)

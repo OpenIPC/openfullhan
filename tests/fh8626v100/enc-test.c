@@ -92,7 +92,7 @@ int main(int argc, char **argv)
 		h264_header(out, &frame, i, gop, w, h, cfg.width, cfg.height);
 		paint(luma, luma + cfg.width * cfg.height, cfg.width,
 		      cfg.height, i);
-		if (ioctl(fd, FH_ENC_FRAME, &frame)) {
+		if (ioctl(fd, FH_ENC_PICTURE, &frame)) {
 			perror("encode");
 			return 1;
 		}
