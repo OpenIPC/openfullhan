@@ -125,12 +125,13 @@ static irqreturn_t fh_enc_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/* Not a sleep: that would be a tick a turn without high resolution timers */
 static void fh_enc_wait_ack(struct fh_enc *enc)
 {
 	int i;
 
 	for (i = 0; i < 100 && !readl(enc->regs + VEU_RESET_ACK); i++)
-		usleep_range(10, 20);
+		udelay(10);
 }
 
 static void fh_enc_reset(struct fh_enc *enc)
@@ -152,7 +153,7 @@ static void fh_enc_abort(struct fh_enc *enc)
 	for (i = 0; i < 40; i++) {
 		if (!(fh_pmu_get_reg(PMU_VEU_STATUS) & PMU_VEU_ABORT))
 			break;
-		usleep_range(10, 20);
+		udelay(10);
 	}
 	fh_enc_reset(enc);
 }
