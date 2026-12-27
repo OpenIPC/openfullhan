@@ -420,15 +420,18 @@ unlock:
 	return ret;
 }
 
-static void fh_enc_ctx_free(struct fh_media *media, struct fh_enc_ctx *ctx)
+static void fh_enc_ctx_free(struct fh_enc_ctx *ctx)
 {
 	struct fh_media_mem *mem[] = { ctx->ref_y, ctx->ref_c, ctx->mv,
 				       ctx->mb[0], ctx->mb[1], ctx->stream };
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(mem); i++)
-		if (!IS_ERR_OR_NULL(mem[i]))
-			fh_media_free(media, mem[i]);
+	for (i = 0; i < ARRAY_SIZE(mem); i++) {
+		if (!IS_ERR_OR_NULL(mem[i])) {
+			mem[i]->owner = NULL;
+			fh_media_put(mem[i]);
+		}
+	}
 	kfree(ctx);
 }
 
@@ -468,7 +471,7 @@ static int fh_enc_config(struct fh_media_file *file, void __user *arg)
 	ctx->stream = fh_media_alloc(file, cfg.stream_size);
 	if (IS_ERR(ctx->ref_y) || IS_ERR(ctx->ref_c) || IS_ERR(ctx->mv) ||
 	    IS_ERR(ctx->mb[0]) || IS_ERR(ctx->mb[1]) || IS_ERR(ctx->stream)) {
-		fh_enc_ctx_free(file->media, ctx);
+		fh_enc_ctx_free(ctx);
 		return -ENOMEM;
 	}
 
@@ -477,7 +480,7 @@ static int fh_enc_config(struct fh_media_file *file, void __user *arg)
 	cfg.stream_size = ctx->stream->size;
 	cfg.stream_addr = ctx->stream->dma;
 	if (copy_to_user(arg, &cfg, sizeof(cfg))) {
-		fh_enc_ctx_free(file->media, ctx);
+		fh_enc_ctx_free(ctx);
 		return -EFAULT;
 	}
 	file->enc = ctx;
@@ -488,8 +491,9 @@ static int fh_enc_config(struct fh_media_file *file, void __user *arg)
 static int fh_enc_frame(struct fh_media_file *file, void __user *arg)
 {
 	struct fh_enc_ctx *ctx = file->enc;
+	struct fh_media_mem *luma, *chroma;
 	struct fh_enc_frame frame;
-	u32 luma;
+	u32 size;
 	int ret;
 
 	if (!ctx)
@@ -497,17 +501,23 @@ static int fh_enc_frame(struct fh_media_file *file, void __user *arg)
 	if (copy_from_user(&frame, arg, sizeof(frame)))
 		return -EFAULT;
 
-	luma = ctx->width * ctx->height;
 	if (frame.qp > 51 || !frame.header_len ||
 	    frame.header_len > sizeof(frame.header) ||
-	    !IS_ALIGNED(frame.luma | frame.chroma, SZ_1K) ||
-	    !fh_media_owns(file->media, frame.luma, luma) ||
-	    !fh_media_owns(file->media, frame.chroma, luma / 2))
+	    !IS_ALIGNED(frame.luma | frame.chroma, SZ_1K))
 		return -EINVAL;
 	if (!frame.idr && !ctx->have_ref)
 		return -ENODATA;
 
-	ret = fh_enc_run(file->media->enc, ctx, &frame);
+	size = ctx->width * ctx->height;
+	luma = fh_media_get(file->media, frame.luma, size);
+	chroma = fh_media_get(file->media, frame.chroma, size / 2);
+	ret = -EINVAL;
+	if (luma && chroma)
+		ret = fh_enc_run(file->media->enc, ctx, &frame);
+	if (luma)
+		fh_media_put(luma);
+	if (chroma)
+		fh_media_put(chroma);
 	if (ret)
 		return ret;
 
@@ -530,7 +540,7 @@ long fh_enc_ioctl(struct fh_media_file *file, unsigned int cmd,
 void fh_enc_release(struct fh_media_file *file)
 {
 	if (file->enc)
-		fh_enc_ctx_free(file->media, file->enc);
+		fh_enc_ctx_free(file->enc);
 	file->enc = NULL;
 }
 

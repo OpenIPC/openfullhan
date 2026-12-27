@@ -18,6 +18,7 @@
 
 #define FH_MEDIA_ALIGN		1024
 
+/* The memory is the file's: it is put when the file is closed */
 struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size)
 {
 	struct fh_media *media = file->media;
@@ -30,6 +31,8 @@ struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size)
 	if (!mem)
 		return ERR_PTR(-ENOMEM);
 
+	kref_init(&mem->ref);
+	mem->media = media;
 	mem->owner = file;
 	mem->size = PAGE_ALIGN(size);
 	mem->cpu = dma_alloc_wc(media->dev, mem->size, &mem->dma, GFP_KERNEL);
@@ -45,32 +48,36 @@ struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size)
 	return mem;
 }
 
-static void fh_media_free_locked(struct fh_media *media,
-				 struct fh_media_mem *mem)
+static void fh_media_mem_release(struct kref *ref)
 {
+	struct fh_media_mem *mem = container_of(ref, struct fh_media_mem, ref);
+
 	list_del(&mem->node);
-	dma_free_wc(media->dev, mem->size, mem->cpu, mem->dma);
+	dma_free_wc(mem->media->dev, mem->size, mem->cpu, mem->dma);
 	kfree(mem);
 }
 
-void fh_media_free(struct fh_media *media, struct fh_media_mem *mem)
+void fh_media_put(struct fh_media_mem *mem)
 {
+	struct fh_media *media = mem->media;
+
 	mutex_lock(&media->lock);
-	fh_media_free_locked(media, mem);
+	kref_put(&mem->ref, fh_media_mem_release);
 	mutex_unlock(&media->lock);
 }
 
-/* Whether a block may be pointed at these bytes */
-bool fh_media_owns(struct fh_media *media, u32 addr, size_t size)
+/* The memory these bytes are in, held until it is put */
+struct fh_media_mem *fh_media_get(struct fh_media *media, u32 addr,
+				  size_t size)
 {
-	struct fh_media_mem *mem;
-	bool found = false;
+	struct fh_media_mem *mem, *found = NULL;
 
 	mutex_lock(&media->lock);
 	list_for_each_entry(mem, &media->bufs, node) {
 		if (addr >= mem->dma && size <= mem->size &&
 		    addr - mem->dma <= mem->size - size) {
-			found = true;
+			kref_get(&mem->ref);
+			found = mem;
 			break;
 		}
 	}
@@ -94,7 +101,8 @@ static int fh_media_ioctl_alloc(struct fh_media_file *file, void __user *arg)
 	buf.size = mem->size;
 	buf.addr = mem->dma;
 	if (copy_to_user(arg, &buf, sizeof(buf))) {
-		fh_media_free(file->media, mem);
+		mem->owner = NULL;
+		fh_media_put(mem);
 		return -EFAULT;
 	}
 
@@ -113,26 +121,68 @@ static long fh_media_ioctl(struct file *filp, unsigned int cmd,
 		return fh_media_ioctl_alloc(file, arg);
 	}
 
-	mutex_lock(&file->lock);
-	ret = fh_enc_ioctl(file, cmd, arg);
-	mutex_unlock(&file->lock);
+	ret = fh_isp_ioctl(file, cmd, arg);
+	if (ret == -ENOTTY)
+		ret = fh_vpu_ioctl(file, cmd, arg);
+	if (ret == -ENOTTY) {
+		mutex_lock(&file->lock);
+		ret = fh_enc_ioctl(file, cmd, arg);
+		mutex_unlock(&file->lock);
+	}
 
 	return ret;
 }
+
+static void fh_media_vm_open(struct vm_area_struct *vma)
+{
+	struct fh_media_mem *mem = vma->vm_private_data;
+
+	kref_get(&mem->ref);
+}
+
+static void fh_media_vm_close(struct vm_area_struct *vma)
+{
+	fh_media_put(vma->vm_private_data);
+}
+
+static const struct vm_operations_struct fh_media_vm_ops = {
+	.open = fh_media_vm_open,
+	.close = fh_media_vm_close,
+};
 
 static int fh_media_mmap(struct file *filp, struct vm_area_struct *vma)
 {
 	struct fh_media_file *file = filp->private_data;
 	size_t size = vma->vm_end - vma->vm_start;
+	struct fh_media_mem *mem;
+	int ret;
 
-	if (vma->vm_pgoff > PHYS_PFN(U32_MAX) ||
-	    !fh_media_owns(file->media, PFN_PHYS(vma->vm_pgoff), size))
+	if (vma->vm_pgoff > PHYS_PFN(U32_MAX))
+		return -EINVAL;
+
+	if (vma->vm_pgoff == PHYS_PFN(FH_ISP_REGS)) {
+		if (size > FH_ISP_REGS_SIZE)
+			return -EINVAL;
+		vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
+		return io_remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff,
+					  size, vma->vm_page_prot);
+	}
+
+	mem = fh_media_get(file->media, PFN_PHYS(vma->vm_pgoff), size);
+	if (!mem)
 		return -EINVAL;
 
 	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+	ret = remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff, size,
+			      vma->vm_page_prot);
+	if (ret) {
+		fh_media_put(mem);
+		return ret;
+	}
+	vma->vm_private_data = mem;
+	vma->vm_ops = &fh_media_vm_ops;
 
-	return remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff, size,
-			       vma->vm_page_prot);
+	return 0;
 }
 
 static int fh_media_open(struct inode *inode, struct file *filp)
@@ -158,12 +208,18 @@ static int fh_media_release(struct inode *inode, struct file *filp)
 	struct fh_media *media = file->media;
 	struct fh_media_mem *mem, *next;
 
+	/* The image processor stops before the memory it writes goes */
+	fh_isp_release(file);
+	fh_vpu_release(file);
 	fh_enc_release(file);
 
 	mutex_lock(&media->lock);
-	list_for_each_entry_safe(mem, next, &media->bufs, node)
-		if (mem->owner == file)
-			fh_media_free_locked(media, mem);
+	list_for_each_entry_safe(mem, next, &media->bufs, node) {
+		if (mem->owner == file) {
+			mem->owner = NULL;
+			kref_put(&mem->ref, fh_media_mem_release);
+		}
+	}
 	mutex_unlock(&media->lock);
 	kfree(file);
 
@@ -205,16 +261,28 @@ static int fh_media_probe(struct platform_device *pdev)
 	if (ret)
 		goto release_mem;
 
+	ret = fh_vpu_probe(media);
+	if (ret)
+		goto remove_enc;
+
+	ret = fh_isp_probe(media, pdev);
+	if (ret)
+		goto remove_vpu;
+
 	media->misc.minor = MISC_DYNAMIC_MINOR;
 	media->misc.name = "fh_media";
 	media->misc.fops = &fh_media_fops;
 	media->misc.parent = dev;
 	ret = misc_register(&media->misc);
 	if (ret)
-		goto remove_enc;
+		goto remove_isp;
 
 	return 0;
 
+remove_isp:
+	fh_isp_remove(media);
+remove_vpu:
+	fh_vpu_remove(media);
 remove_enc:
 	fh_enc_remove(media);
 release_mem:
@@ -227,6 +295,8 @@ static void fh_media_remove(struct platform_device *pdev)
 	struct fh_media *media = platform_get_drvdata(pdev);
 
 	misc_deregister(&media->misc);
+	fh_isp_remove(media);
+	fh_vpu_remove(media);
 	fh_enc_remove(media);
 	of_reserved_mem_device_release(&pdev->dev);
 }
