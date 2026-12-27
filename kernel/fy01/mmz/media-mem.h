@@ -113,6 +113,7 @@ extern fyl_mmb_t *fyl_mmb_alloc_v2(const char *name, unsigned long size, unsigne
 extern int fyl_mmb_free(fyl_mmb_t *mmb);
 extern fyl_mmb_t *fyl_mmb_getby_phys(unsigned long addr);
 extern fyl_mmb_t *fyl_mmb_getby_phys_2(unsigned long addr, unsigned long *Outoffset);
+extern fyl_mmb_t *fyl_mmb_get_phys(unsigned long addr, unsigned long *room);
 extern fyl_mmb_t *fyl_mmb_getby_kvirt(void *virt);
 
 extern fyl_mmb_t *fyl_mmb_alloc_in(const char *name, unsigned long size, unsigned long align, 

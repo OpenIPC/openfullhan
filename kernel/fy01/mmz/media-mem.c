@@ -691,6 +691,7 @@ int fyl_mmb_put(fyl_mmb_t *mmb)
 
 	return ref;
 }
+EXPORT_SYMBOL(fyl_mmb_put);
 
 int fyl_mmb_free(fyl_mmb_t *mmb)
 {
@@ -798,6 +799,28 @@ fyl_mmb_t *fyl_mmb_getby_phys_2(unsigned long addr, unsigned long *Outoffset)
 
 
 EXPORT_SYMBOL(fyl_mmb_getby_phys_2);
+
+/*
+ * The allocation with this address, with a reference for the caller, and how
+ * many of its bytes follow. Until fyl_mmb_put() the memory is not given away.
+ */
+fyl_mmb_t *fyl_mmb_get_phys(unsigned long addr, unsigned long *room)
+{
+	unsigned long offset = 0;
+	fyl_mmb_t *p;
+
+	down(&mmz_lock);
+	MACH_MMB_2(p, addr, offset);
+	if (p && (p->flags & FYL_MMB_RELEASED))
+		p = NULL;
+	if (p) {
+		p->phy_ref++;
+		*room = p->length - offset;
+	}
+	up(&mmz_lock);
+	return p;
+}
+EXPORT_SYMBOL(fyl_mmb_get_phys);
 
 /* names[] are FYL_MMZ_NAME_LEN + 1 long; the anonymous zone's comes as "" */
 int fyl_mmz_get_zone_names(char *names[], int max)
