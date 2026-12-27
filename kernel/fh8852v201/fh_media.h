@@ -87,6 +87,7 @@ void fh_isp_halt(struct fh_isp *isp);
 void __iomem *fh_isp_regs(struct fh_isp *isp);
 int fh_isp_prepare(struct fh_isp *isp, unsigned int width,
 		   unsigned int height);
+void fh_isp_unprepare(struct fh_isp *isp);
 
 int fh_vpu_probe(struct fh_media *media);
 long fh_vpu_ioctl(struct fh_media_file *file, unsigned int cmd,

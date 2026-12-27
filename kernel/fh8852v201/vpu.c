@@ -865,6 +865,7 @@ void fh_vpu_release(struct fh_media_file *file)
 			vpu_channel_free(vpu, &vpu->ch[c]);
 	if (owner) {
 		vpu_stats_free(vpu);
+		fh_isp_unprepare(vpu->media->isp);
 		vpu->owner = NULL;
 		vpu->width = 0;
 		vpu->prepared = false;

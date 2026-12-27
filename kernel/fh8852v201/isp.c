@@ -52,15 +52,29 @@
 
 #define ISP_INT_STATUS		0x004
 #define ISP_INT_ENABLE		0x008
+#define ISP_INT_BACK_END	BIT(0)
 #define ISP_INT_PICTURE_END	BIT(1)
 #define ISP_INT_PICTURE_START	BIT(16)
+#define ISP_INT_RUN		(ISP_INT_PICTURE_END | ISP_INT_PICTURE_START)
 #define ISP_INPUT		0x028
 #define ISP_INPUT_LINEAR	0x1200
+#define ISP_BYPASS		0x02c
+#define ISP_BYPASS_NR3D		BIT(10)
 #define ISP_PIPE_CTRL		0x034
 #define ISP_PIPE_STOP		4
 #define ISP_RESET		0x040
 #define ISP_RESET_DONE		0x044
+#define ISP_DMU(n)		(0x080 + (n) * 4)
+#define ISP_BUS0		0x0f0
+#define ISP_BUS1		0x0f4
 #define ISP_PKG			0x100
+#define ISP_NR			0x250
+#define ISP_NR_BYPASS		BIT(1)
+#define ISP_NR3D_CTRL		0x2a8
+#define ISP_NR3D_KEEP		BIT(0)
+#define ISP_NR3D_MODE		2
+#define ISP_NR3D_STAT		0x2cc
+#define ISP_NR3D_STAT_USE	BIT(0)
 #define ISP_WB_BG		0x570
 #define ISP_WB_GR		0x574
 #define ISP_WB_ONE		0x0200
@@ -89,6 +103,27 @@ static const char *const csi_clocks[] = {
 	"mipi_dphy_clk", "mipi_cfg_clk", "mipic_pclk_gate", "mipi_wrap_gate",
 };
 
+static unsigned int noise_filter;
+module_param(noise_filter, uint, 0644);
+MODULE_PARM_DESC(noise_filter, "Noise filters from the next start on: 0 none, 1 spatial, 2 temporal as well");
+
+/* What the temporal filter keeps between two pictures, and where it is told */
+enum { NR_PICTURE, NR_COEFF, NR_COEFF_2D, NR_STAT, NR_PLANES };
+
+static const struct {
+	u8 plane;
+	u16 reg;
+} nr_addresses[] = {
+	{ NR_PICTURE, 0x2e4 }, { NR_PICTURE, 0x2ec },
+	{ NR_COEFF, 0x304 }, { NR_COEFF, 0x30c },
+	{ NR_COEFF_2D, 0x314 }, { NR_COEFF_2D, 0x31c },
+	{ NR_COEFF_2D, 0x418 }, { NR_COEFF_2D, 0xaa4 },
+	{ NR_STAT, 0x2f4 }, { NR_STAT, 0x2fc },
+};
+
+#define NR_STAT_SIZE		0x5000
+#define NR_ALIGN		128
+
 struct fh_isp {
 	struct fh_media *media;
 	void __iomem *regs;
@@ -106,6 +141,13 @@ struct fh_isp {
 	struct fh_media_file *owner;
 	bool cis_on;
 
+	/* The temporal filter's memory, for a picture of this size */
+	struct fh_media_mem *nr_mem;
+	unsigned int nr_width, nr_height;
+	u32 filters;
+	/* Pictures since the start, until the temporal filter is on */
+	unsigned int nr_step;
+
 	wait_queue_head_t wait;
 	u32 starts;
 	u32 ends;
@@ -114,6 +156,36 @@ struct fh_isp {
 void __iomem *fh_isp_regs(struct fh_isp *isp)
 {
 	return isp->regs;
+}
+
+static void fh_isp_update(struct fh_isp *isp, unsigned int reg, u32 clear,
+			  u32 set)
+{
+	writel((readl(isp->regs + reg) & ~clear) | set, isp->regs + reg);
+}
+
+/*
+ * A picture is kept from the second one on, and the third is the first with
+ * statistics of the one before.
+ */
+static void fh_isp_nr_step(struct fh_isp *isp)
+{
+	switch (isp->nr_step++) {
+	case 1:
+		fh_isp_update(isp, ISP_NR, 0, ISP_NR_BYPASS);
+		fh_isp_update(isp, ISP_NR3D_CTRL, ISP_NR3D_KEEP, 0);
+		fh_isp_update(isp, ISP_NR3D_STAT, ISP_NR3D_STAT_USE, 0);
+		break;
+	case 2:
+		fh_isp_update(isp, ISP_NR, ISP_NR_BYPASS, 0);
+		fh_isp_update(isp, ISP_NR3D_CTRL, 0, ISP_NR3D_KEEP);
+		break;
+	case 3:
+		fh_isp_update(isp, ISP_NR3D_STAT, 0, ISP_NR3D_STAT_USE);
+		isp->nr_step = 0;
+		writel(ISP_INT_RUN, isp->regs + ISP_INT_ENABLE);
+		break;
+	}
 }
 
 static irqreturn_t fh_isp_irq(int irq, void *data)
@@ -125,6 +197,8 @@ static irqreturn_t fh_isp_irq(int irq, void *data)
 		return IRQ_NONE;
 
 	writel(status, isp->regs + ISP_INT_STATUS);
+	if (status & ISP_INT_BACK_END && isp->nr_step)
+		fh_isp_nr_step(isp);
 	if (status & ISP_INT_PICTURE_END) {
 		fh_vpu_picture_end(isp->media->vpu);
 		WRITE_ONCE(isp->ends, isp->ends + 1);
@@ -277,6 +351,102 @@ static void fh_isp_size(struct fh_isp *isp, unsigned int width,
 	writel(0x80000348, regs + 0x658);
 }
 
+static void fh_isp_nr_free(struct fh_isp *isp)
+{
+	if (isp->nr_mem)
+		fh_media_put(isp->nr_mem);
+	isp->nr_mem = NULL;
+}
+
+/* The sizes that go with the strides of fh_isp_size() */
+static int fh_isp_nr_memory(struct fh_isp *isp, unsigned int width,
+			    unsigned int height)
+{
+	u32 quarter = height / 4 * (ALIGN(width / 4 * 10, 64) / 8);
+	const u32 sizes[NR_PLANES] = {
+		[NR_PICTURE] = height * (ALIGN(width * 10, 64) / 8),
+		[NR_COEFF] = quarter,
+		[NR_COEFF_2D] = quarter,
+		[NR_STAT] = NR_STAT_SIZE,
+	};
+	u32 offset[NR_PLANES], total = 0;
+	struct fh_media_mem *mem;
+	unsigned int i;
+
+	for (i = 0; i < NR_PLANES; i++) {
+		offset[i] = total;
+		total += ALIGN(sizes[i], NR_ALIGN);
+	}
+	if (!isp->nr_mem || isp->nr_width != width ||
+	    isp->nr_height != height) {
+		fh_isp_nr_free(isp);
+		mem = fh_media_alloc_driver(isp->media, total);
+		if (IS_ERR(mem))
+			return PTR_ERR(mem);
+		isp->nr_mem = mem;
+		isp->nr_width = width;
+		isp->nr_height = height;
+	}
+	memset(isp->nr_mem->cpu, 0, total);
+	wmb();
+	for (i = 0; i < ARRAY_SIZE(nr_addresses); i++)
+		writel(isp->nr_mem->dma + offset[nr_addresses[i].plane],
+		       isp->regs + nr_addresses[i].reg);
+
+	return 0;
+}
+
+/* Behind a reset: without a filter nothing of it is written */
+static void fh_isp_nr_prepare(struct fh_isp *isp, unsigned int width,
+			      unsigned int height)
+{
+	/* How the lines' memory is shared out, and the way to the bus */
+	static const u32 dmu[] = {
+		0x50402010, 0x90807060, 0xd0c0b0a0, 0x00fff0e0,
+		0x10101010, 0x10101010, 0x10101010, 0x000f1010,
+		0x30281810, 0x50484038, 0x80706058, 0xc8c0a090,
+		0x00e0d8d0, 0, 0,
+	};
+	unsigned int mode = READ_ONCE(noise_filter), i;
+	int ret;
+
+	isp->filters = 0;
+	isp->nr_step = 0;
+	if (mode < 2)
+		fh_isp_nr_free(isp);
+	if (!mode)
+		return;
+
+	isp->filters = FH_ISP_NR_SPATIAL;
+	if (mode > 1) {
+		ret = fh_isp_nr_memory(isp, width, height);
+		if (!ret)
+			isp->filters |= FH_ISP_NR_TEMPORAL;
+		else
+			dev_warn(isp->media->dev,
+				 "no memory for the temporal noise filter: %d\n",
+				 ret);
+	}
+	if (!(isp->filters & FH_ISP_NR_TEMPORAL)) {
+		fh_isp_update(isp, ISP_BYPASS, 0, ISP_BYPASS_NR3D);
+		writel(ISP_NR_BYPASS, isp->regs + ISP_NR);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(dmu); i++)
+		writel(dmu[i], isp->regs + ISP_DMU(i));
+	fh_isp_update(isp, ISP_BUS0, 0x30, 0x10);
+	fh_isp_update(isp, ISP_BUS1, 0x3, 0x2);
+	writel(ISP_NR_BYPASS, isp->regs + ISP_NR);
+	writel(ISP_NR3D_MODE, isp->regs + ISP_NR3D_CTRL);
+}
+
+/* The memory, once the image processor has stopped */
+void fh_isp_unprepare(struct fh_isp *isp)
+{
+	isp->filters = 0;
+	fh_isp_nr_free(isp);
+}
+
 /* From a reset to a picture with nothing done to it: linear, no filters */
 int fh_isp_prepare(struct fh_isp *isp, unsigned int width, unsigned int height)
 {
@@ -322,6 +492,7 @@ int fh_isp_prepare(struct fh_isp *isp, unsigned int width, unsigned int height)
 	writel(0x00010007, regs + ISP_GAMMA_CTRL);
 	writel(0x40, regs + ISP_CONTRAST);
 	writel(ISP_YC_CHROMA_ON, regs + ISP_YC_CTRL);
+	fh_isp_nr_prepare(isp, width, height);
 
 	return 0;
 }
@@ -339,7 +510,8 @@ static int fh_isp_start(struct fh_media_file *file)
 	if (ret)
 		return ret;
 
-	writel(ISP_INT_PICTURE_END | ISP_INT_PICTURE_START,
+	isp->nr_step = !!(isp->filters & FH_ISP_NR_TEMPORAL);
+	writel(ISP_INT_RUN | (isp->nr_step ? ISP_INT_BACK_END : 0),
 	       isp->regs + ISP_INT_ENABLE);
 	isp->owner = file;
 
@@ -358,6 +530,7 @@ static void fh_isp_stop(struct fh_isp *isp)
 	msleep(100);
 	writel(~0, regs + ISP_INT_STATUS);
 	synchronize_irq(isp->irq);
+	isp->nr_step = 0;
 	isp->owner = NULL;
 	wake_up_all(&isp->wait);
 }
@@ -421,6 +594,9 @@ long fh_isp_ioctl(struct fh_media_file *file, unsigned int cmd,
 	case FH_ISP_PREPARE:
 		ret = isp->owner ? -EBUSY :
 		      fh_vpu_reset_input(isp->media->vpu);
+		break;
+	case FH_ISP_FILTERS:
+		ret = put_user(isp->filters, (u32 __user *)arg);
 		break;
 	case FH_ISP_START:
 		ret = fh_isp_start(file);

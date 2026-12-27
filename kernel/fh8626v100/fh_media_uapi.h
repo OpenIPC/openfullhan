@@ -249,6 +249,16 @@ struct fh_bgm_result {
  * between the two. -EINVAL before FH_VPU_INPUT.
  */
 #define FH_ISP_PREPARE		_IO('F', 0x26)
+/*
+ * FH8852V201: the noise filters there are until the next FH_ISP_PREPARE, by
+ * the module's noise_filter. The temporal one is bypassed for the first
+ * pictures, and FH_ISP_NR_PICTURES after the start its register is the
+ * caller's.
+ */
+#define FH_ISP_NR_SPATIAL	(1 << 0)
+#define FH_ISP_NR_TEMPORAL	(1 << 1)
+#define FH_ISP_NR_PICTURES	6
+#define FH_ISP_FILTERS		_IOR('F', 0x27, __u32)
 #define FH_VPU_INPUT		_IOW('F', 0x30, struct fh_vpu_input)
 #define FH_VPU_CHANNEL		_IOWR('F', 0x31, struct fh_vpu_channel)
 #define FH_VPU_GET		_IOWR('F', 0x32, struct fh_vpu_frame)
