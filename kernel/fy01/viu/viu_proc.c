@@ -22,6 +22,9 @@
 #include <linux/hrtimer.h>
 #endif
 int viu_irq_dbg_en=0;
+static uint32_t lostsynccnt;
+static uint32_t capovercnt;
+static uint32_t lostintcnt;
 struct viu_dev_mgr *g_viu_mgr=NULL;
 
 void set_viu_mgr(struct viu_dev_mgr *viu_mgr)
@@ -32,12 +35,29 @@ struct viu_dev_mgr *get_viu_dev_mgr(void)
 {
 	return g_viu_mgr;
 }
+/*
+ * Give a buffer (NULL: none came) to the layer above. It must not call
+ * viu_cmd(), except to enqueue.
+ */
+static void viu_deliver(struct viu_dev_mgr *viu_mgr,viu_lld_buf_info *buf,viu_lld_cb_info info)
+{
+	if(viu_mgr->hld_ctx.delivery_buf_cb)
+		viu_mgr->hld_ctx.delivery_buf_cb(buf,info,viu_mgr->hld_ctx.priv_data);
+}
+
+void viu_proc_clear_cnt(void)
+{
+	lostsynccnt = 0;
+	capovercnt = 0;
+	lostintcnt = 0;
+}
+
 struct viu_dts_info *get_dts_info(void)
 {
 	return &g_viu_mgr->viu_sys_info;
 }
 
-void upd_fakeirq_buf_handle(struct work_struct *work)
+static void upd_fakeirq_buf_handle(struct work_struct *work)
 {
 	uint8_t opt=0;
 	uint8_t chn=0;
@@ -66,14 +86,14 @@ void upd_fakeirq_buf_handle(struct work_struct *work)
 			ret_buf_info.frame_type = chn_info->ch_eof_cnt%2 == 0?VIU_LLD_FIELD_TOP :VIU_LLD_FIELD_BOTTOM;
 			//d_inf(D_INF_INFO,"viuirq:eof:opt:%d,chn_id:%d,frameid:%d,frame_type:%d,yadd:0x%x\n",opt,chn_id,ret_buf_info.buf.frmae_id,ret_buf_info.frame_type,ret_buf_info.buf.phyAddr[0]);
 		}
-		viu_mgr->hld_ctx.delivery_buf_cb(&ret_buf_info,lld_cb_info,viu_mgr->hld_ctx.priv_data);
+		viu_deliver(viu_mgr,&ret_buf_info,lld_cb_info);
 		chn_info->ch_eof_cnt++;
 		schedule_delayed_work(&viu_work->disirq_work, msecs_to_jiffies(chn_info->timework_delay_time));
 	}
 
 }
 
-int viu_init_disirq_work(struct viu_dev_mgr *viu_mgr)
+static int viu_init_disirq_work(struct viu_dev_mgr *viu_mgr)
 {
 	uint8_t opt=0;
 	uint8_t chn=0;
@@ -92,7 +112,7 @@ int viu_init_disirq_work(struct viu_dev_mgr *viu_mgr)
 	}
 	return 0;
 }
-void dig_work_update_last_info(uint8_t opt,uint8_t chn,
+static void dig_work_update_last_info(uint8_t opt,uint8_t chn,
 		struct viu_diagnose_work *viu_work,viu_ch_info *chn_info)
 {
 	viu_work->last_info[opt][chn].ch_sof_cnt = chn_info->ch_sof_cnt;
@@ -100,7 +120,7 @@ void dig_work_update_last_info(uint8_t opt,uint8_t chn,
 	viu_work->last_info[opt][chn].ch_lineovf_cnt = chn_info->ch_lineovf_cnt;
 	viu_work->last_info[opt][chn].ch_fieldovf_cnt = chn_info->ch_fieldovf_cnt;
 }
-void dig_work_handle(struct work_struct *work)
+static void dig_work_handle(struct work_struct *work)
 {
 	uint8_t opt=0;
 	uint8_t chn=0;
@@ -121,6 +141,8 @@ void dig_work_handle(struct work_struct *work)
 					int eofdiff = chn_info->ch_eof_cnt - viu_work->last_info[opt][chn].ch_eof_cnt;
 					if(sofdiff<viu_work->sof_cnt_th || eofdiff<viu_work->eof_cnt_th){
 						chn_info->chn_dig_sta |= VIUCHN_INT_LOSE;
+						chn_info->ch_lostint_cnt++;
+						lostintcnt++;
 						d_inf(D_INF_INFO,"opt%d_viu%d VIUCHN_INT_LOSE\n",opt,chn);
 					}else{
 						chn_info->chn_dig_sta &= (~VIUCHN_INT_LOSE);
@@ -135,7 +157,7 @@ void dig_work_handle(struct work_struct *work)
 	if(viu_work->enable)
 		schedule_delayed_work(&viu_work->dig_work, msecs_to_jiffies(viu_work->delay_time_ms));
 }
-void viu_dig_work_enable(struct viu_dev_mgr *viu_mgr)
+static void viu_dig_work_enable(struct viu_dev_mgr *viu_mgr)
 {
 	if(viu_mgr->dig_work.enable == 0){
 		viu_mgr->dig_work.enable = 1;
@@ -149,7 +171,7 @@ void viu_dig_work_disable(struct viu_dev_mgr *viu_mgr)
 	viu_mgr->dig_work.enable = 0;
 	cancel_delayed_work_sync(&viu_mgr->dig_work.dig_work);
 }
-int viu_init_dig_work(struct viu_dev_mgr *viu_mgr)
+static int viu_init_dig_work(struct viu_dev_mgr *viu_mgr)
 {
 	struct viu_diagnose_work  *dig_work = &viu_mgr->dig_work;
 	dig_work->viu_mgr = viu_mgr;
@@ -167,7 +189,7 @@ int viu_init_dig_work(struct viu_dev_mgr *viu_mgr)
 	return 0;
 }
 
-void viu_tasklet_triger(struct viu_tasklet_info  *viu_tasklet,uint32_t irqs_3,uint8_t opt)
+static void viu_tasklet_triger(struct viu_tasklet_info  *viu_tasklet,uint32_t irqs_3,uint8_t opt)
 {
 	unsigned long irq_flags;
 
@@ -178,7 +200,7 @@ void viu_tasklet_triger(struct viu_tasklet_info  *viu_tasklet,uint32_t irqs_3,ui
 	tasklet_hi_schedule(&viu_tasklet->tasklet[opt]);
 }
 void viu_irq3_handler(uint32_t irqs_3,uint8_t opt);
-void viu_tasklet_hdl(struct viu_tasklet_info  *viu_tasklet,uint8_t opt)
+static void viu_tasklet_hdl(struct viu_tasklet_info  *viu_tasklet,uint8_t opt)
 {
 	u32 irqs_3;
 	unsigned long irq_flags;
@@ -190,12 +212,12 @@ void viu_tasklet_hdl(struct viu_tasklet_info  *viu_tasklet,uint8_t opt)
 
 	viu_irq3_handler(irqs_3,opt);
 }
-void viu_master_tasklet_hdl(unsigned long data)
+static void viu_master_tasklet_hdl(unsigned long data)
 {
 	struct viu_tasklet_info  *viu_tasklet = (struct viu_tasklet_info *)data;
 	viu_tasklet_hdl(viu_tasklet,VIU_LLD_OPT_MASTER);
 }
-void viu_slave_tasklet_hdl(unsigned long data)
+static void viu_slave_tasklet_hdl(unsigned long data)
 {
 	struct viu_tasklet_info  *viu_tasklet = (struct viu_tasklet_info *)data;
 	viu_tasklet_hdl(viu_tasklet,VIU_LLD_OPT_SLAVE);
@@ -243,7 +265,6 @@ int viu_rm_tasklet(void)
 	if(viu_tasklet->tasklet_inited == 1){
 		viu_tasklet->tasklet_inited  = 0;
 		for(i=0;i<VIU_DEV_CNT;i++){
-			spin_lock_init(&viu_tasklet->lock[i]);
 			tasklet_kill(&viu_tasklet->tasklet[i]);
 			viu_tasklet->irqs_3[i]=0;
 		}
@@ -251,7 +272,6 @@ int viu_rm_tasklet(void)
 #if VIU_USE_HRTIMER
 	if(disirq_tasklet->tasklet_inited == 1){
 		disirq_tasklet->tasklet_inited  = 0;
-		spin_lock_init(&disirq_tasklet->lock);
 		tasklet_kill(&disirq_tasklet->tasklet);
 		disirq_tasklet->master_chn_bitmap = 0;
 		disirq_tasklet->slave_chn_bitmap = 0;
@@ -260,7 +280,7 @@ int viu_rm_tasklet(void)
 	return 0;
 }
 
-viu_cfg_info * get_cfg_info(uint8_t opt){
+static viu_cfg_info * get_cfg_info(uint8_t opt){
 	struct viu_dev_mgr *viu_mgr = get_viu_dev_mgr();
 	if(opt == VIU_LLD_OPT_MASTER)
 		return &viu_mgr->viu_item[VIU_LLD_OPT_MASTER];
@@ -270,7 +290,7 @@ viu_cfg_info * get_cfg_info(uint8_t opt){
 
 //////////////viu buf mgr////////////////////////////////////
 
-int viu_init_buf_mgr(struct viu_dev_mgr *viu_mgr)
+static int viu_init_buf_mgr(struct viu_dev_mgr *viu_mgr)
 {
 	int i=0;
 	int j=0;
@@ -350,7 +370,7 @@ struct viu_buf_queue *get_chn_bq_by_opt(struct viu_buf_mgr *buf_mgr,viu_lld_chni
 		return NULL;
 }
 
-struct viu_qbuf_buffer_info *viu_get_idle_from_array(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static struct viu_qbuf_buffer_info *viu_get_idle_from_array(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	int i=0;
 	struct viu_qbuf_buffer_info* bufinfo = NULL;
@@ -367,7 +387,7 @@ struct viu_qbuf_buffer_info *viu_get_idle_from_array(struct viu_buf_mgr *buf_mgr
 	return NULL;
 }
 
-struct viu_qbuf_buffer_info *viu_get_fake_from_array(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static struct viu_qbuf_buffer_info *viu_get_fake_from_array(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	int i=0;
 	struct viu_qbuf_buffer_info* bufinfo = NULL;
@@ -395,14 +415,17 @@ int viu_buf_enqueue(viu_lld_buf_info       *info,struct viu_buf_mgr *buf_mgr)
     viu_lld_opt_e opt = info->opt;
 	struct viu_qbuf_buffer_info* bufinfo = NULL;
 	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
-	viu_cfg_info *cfg_info = NULL;
 	viu_ch_info *chn_info = NULL;
-	cfg_info = &buf_mgr->viu_mgr->viu_item[opt];
-	chn_info = &cfg_info->ch_info[chn_id];
+	int ret = 0;
+
+	if(buf_queue == NULL)
+		return -EINVAL;
+	chn_info = &buf_mgr->viu_mgr->viu_item[opt].ch_info[chn_id];
 
 	spin_lock_irqsave(&buf_queue->q_spin_lock, flags);
 	bufinfo = viu_get_idle_from_array(buf_mgr,chn_id,opt);
-	if(bufinfo == NULL || buf_queue == NULL){
+	if(bufinfo == NULL){
+		ret = -ENOBUFS;
 		goto EXIT;
 	}
 	//d_inf(D_INF_INFO,"viu_buf_enqueue:viu%d-chn%d-bufarrayid%d,y:0x%x\n",opt,chn_id,bufinfo->array_id,info->buf.phyAddr[0]);
@@ -438,10 +461,10 @@ int viu_buf_enqueue(viu_lld_buf_info       *info,struct viu_buf_mgr *buf_mgr)
 EXIT:
 	spin_unlock_irqrestore(&buf_queue->q_spin_lock, flags);
 
-	return 0;
+	return ret;
 }
 
-struct viu_qbuf_buffer_info  *viu_get_idle_buffer(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static struct viu_qbuf_buffer_info  *viu_get_idle_buffer(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	struct viu_qbuf_buffer_info* bufinfo = NULL;
 	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
@@ -465,7 +488,7 @@ struct viu_qbuf_buffer_info  *viu_get_idle_buffer(struct viu_buf_mgr *buf_mgr,vi
 	return ret_buf;
 }
 
-struct viu_qbuf_buffer_info  *viu_get_field_idle_buffer(struct viu_buf_mgr *buf_mgr,
+static struct viu_qbuf_buffer_info  *viu_get_field_idle_buffer(struct viu_buf_mgr *buf_mgr,
 		viu_lld_chnid_e chn_id,viu_lld_opt_e opt,viu_lld_frame_type_e need_frame_type)
 {
 	struct viu_qbuf_buffer_info* bufinfo = NULL;
@@ -495,29 +518,7 @@ struct viu_qbuf_buffer_info  *viu_get_field_idle_buffer(struct viu_buf_mgr *buf_
 	return ret_buf;
 }
 
-struct viu_qbuf_buffer_info *viu_get_idle_buffer_by_pos
-(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,uint8_t pos,viu_lld_opt_e opt)
-{
-	struct viu_qbuf_buffer_info* bufinfo = NULL;
-	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
-	unsigned long flags;
-	if (pos >= buf_queue->idle_buf_cnt) {
-		return NULL;
-	}
-
-	spin_lock_irqsave(&buf_queue->q_spin_lock, flags);
-
-	list_for_each_entry(bufinfo, &buf_queue->idle_buf, hook) {
-		if (pos <= 0)
-			break;
-		pos--;
-	}
-
-	spin_unlock_irqrestore(&buf_queue->q_spin_lock, flags);
-	return bufinfo;
-}
-
-struct viu_qbuf_buffer_info  *viu_get_busy_buffer(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static struct viu_qbuf_buffer_info  *viu_get_busy_buffer(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	struct viu_qbuf_buffer_info* bufinfo = NULL;
 	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
@@ -536,28 +537,28 @@ struct viu_qbuf_buffer_info  *viu_get_busy_buffer(struct viu_buf_mgr *buf_mgr,vi
 	return bufinfo;
 }
 
-struct viu_qbuf_buffer_info *viu_get_busy_buffer_by_pos
+static struct viu_qbuf_buffer_info *viu_get_busy_buffer_by_pos
 (struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,uint8_t pos,viu_lld_opt_e opt)
 {
 	struct viu_qbuf_buffer_info* bufinfo = NULL;
 	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
 	unsigned long flags;
 
-	if (pos >= buf_queue->busy_buf_cnt) {
+	if (!buf_queue)
 		return NULL;
-	}
 	spin_lock_irqsave(&buf_queue->q_spin_lock, flags);
-
-	list_for_each_entry(bufinfo, &buf_queue->busy_buf, hook) {
-		if (pos <= 0)
-			break;
-		pos--;
+	if (pos < buf_queue->busy_buf_cnt) {
+		list_for_each_entry(bufinfo, &buf_queue->busy_buf, hook) {
+			if (pos <= 0)
+				break;
+			pos--;
+		}
 	}
 	spin_unlock_irqrestore(&buf_queue->q_spin_lock, flags);
 	return bufinfo;
 }
 
-int viu_put_busy_buffer(struct viu_buf_mgr *buf_mgr,struct viu_qbuf_buffer_info* bufinfo,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static int viu_put_busy_buffer(struct viu_buf_mgr *buf_mgr,struct viu_qbuf_buffer_info* bufinfo,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	unsigned long flags;
 	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
@@ -573,28 +574,7 @@ int viu_put_busy_buffer(struct viu_buf_mgr *buf_mgr,struct viu_qbuf_buffer_info*
 	return 0;
 }
 
-int viu_put_idle_buffer(struct viu_buf_mgr *buf_mgr,struct viu_qbuf_buffer_info* bufinfo,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
-{
-	unsigned long flags;
-	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
-
-	if (bufinfo == NULL || !list_empty(&bufinfo->hook))
-		return -EPERM;
-
-	spin_lock_irqsave(&buf_queue->q_spin_lock, flags);
-	list_add_tail(&bufinfo->hook, &buf_queue->idle_buf);
-	buf_queue->idle_buf_cnt++;
-	spin_unlock_irqrestore(&buf_queue->q_spin_lock, flags);
-	return 0;
-}
-
-int viu_get_idle_buf_cnt(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
-{
-	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
-	return buf_queue->idle_buf_cnt;
-}
-
-void viu_shake_busy_buffer_toidle(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static void viu_shake_busy_buffer_toidle(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	struct viu_qbuf_buffer_info* buf = NULL;
 	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
@@ -624,7 +604,7 @@ void viu_shake_busy_buffer_toidle(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e ch
 	return;
 }
 
-int viu_streamon_fill_buf(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static int viu_streamon_fill_buf(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	struct viu_qbuf_buffer_info *buf_info = NULL;
 	//struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
@@ -663,7 +643,7 @@ int viu_streamon_fill_buf(struct viu_buf_mgr *buf_mgr,viu_lld_chnid_e chn_id,viu
 	}
 	return 0;
 }
-struct viu_qbuf_buffer_info *viu_dma_sof_frame_buf_get(struct viu_dev_mgr *viu_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
+static struct viu_qbuf_buffer_info *viu_dma_sof_frame_buf_get(struct viu_dev_mgr *viu_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt)
 {
 	struct viu_buf_mgr *buf_mgr = &viu_mgr->buf_mgr;
 	struct viu_buf_queue *buf_queue = get_chn_bq_by_opt(buf_mgr,chn_id,opt);
@@ -698,7 +678,7 @@ struct viu_qbuf_buffer_info *viu_dma_sof_frame_buf_get(struct viu_dev_mgr *viu_m
 	return buf_info;
 }
 
-struct viu_qbuf_buffer_info *viu_dma_sof_field_buf_get(
+static struct viu_qbuf_buffer_info *viu_dma_sof_field_buf_get(
 	struct viu_dev_mgr *viu_mgr,viu_lld_chnid_e chn_id,viu_lld_opt_e opt,
 	viu_lld_frame_type_e need_frame_type)
 {
@@ -805,7 +785,7 @@ static inline void viu_dma_sof_hdl(struct viu_dev_mgr *viu_mgr,viu_lld_chnid_e c
 	}
 	else
 		buf_info = viu_dma_sof_frame_buf_get(viu_mgr,chn_id,opt);
-	//always have buf
+	if(buf_info)
 	{ /* buf ready */
 		y_addr = buf_info->buf.phyAddr[0];
 		c_addr = buf_info->buf.phyAddr[1];
@@ -877,11 +857,11 @@ static inline void viu_dma_eof_hdl(struct viu_dev_mgr *viu_mgr,viu_lld_chnid_e c
 		ret_buf_info.buf.timestamp = ((uint64_t)pts_h<<32)|((uint64_t)pts_l&0x00000000ffffffffLL);
 		//d_inf(D_INF_INFO,"viuirq:eof:opt:%d,chn_id:%d,buf_idx:%d,y:0x%x-c:0x%x.pts:0x%016llx\n",opt,chn_id,buf_info->array_id,buf_info->buf.phyAddr[0],buf_info->buf.phyAddr[1],ret_buf_info.buf.timestamp);
 		if(buf_info->buf_status == VIU_BUFSTS_BUSY){
-			viu_mgr->hld_ctx.delivery_buf_cb(&ret_buf_info,lld_cb_info,viu_mgr->hld_ctx.priv_data);
+			viu_deliver(viu_mgr,&ret_buf_info,lld_cb_info);
 			chn_info->ch_eof_cnt++;
 			buf_info->buf_status = VIU_BUFSTS_INITED;
 		}else if(buf_info->buf_status == VIU_BUFSTS_FAKE) {
-			viu_mgr->hld_ctx.delivery_buf_cb(NULL,lld_cb_info,viu_mgr->hld_ctx.priv_data);
+			viu_deliver(viu_mgr,NULL,lld_cb_info);
 			buf_info->buf_status = VIU_BUFSTS_INITED;
 			//d_inf(D_INF_INFO,"viuirq:opt:%d,chn_id:%d:VIU_BUFSTS_FAKE,addr:0x%x-0x%x.\n",opt,chn_id,buf_info->buf.phyAddr[0],buf_info->buf.phyAddr[1]);
 		}else{
@@ -893,7 +873,7 @@ static inline void viu_dma_eof_hdl(struct viu_dev_mgr *viu_mgr,viu_lld_chnid_e c
 
 ///////////////////viu buf mgr end/////////////////////////////////
 
-void viu_irq0_handler(uint32_t irqs_0,uint8_t opt)
+static void viu_irq0_handler(uint32_t irqs_0,uint8_t opt)
 {
 	int i=0;
 	viu_cfg_info * info = get_cfg_info(opt);
@@ -905,7 +885,9 @@ void viu_irq0_handler(uint32_t irqs_0,uint8_t opt)
 			ch_info = &info->ch_info[i];
 			ch_info->ch_sync_state = VIU_CH_NOSYNC;
 			ch_info->ch_sync_drop_cnt = VIU_SYNC_DROP_NUM;
-			d_inf(D_INF_INFO,"VIU%d_LOSTSYNC_CH%dxxxxxxxx\n",opt,i);
+			ch_info->ch_lostsync_cnt++;
+			lostsynccnt++;
+			d_inf(D_INF_INFO,"VIU%d_LOSTSYNC_CH%dxxxxxxxx,cnt:%d\n",opt,i,ch_info->ch_lostsync_cnt);
 			//viu_read_ch_info(i,opt);
 		}
 		//VIU_INT_INTSYNC_CH0
@@ -919,7 +901,7 @@ void viu_irq0_handler(uint32_t irqs_0,uint8_t opt)
 	return;
 }
 
-void viu_irq1_handler(uint32_t irqs_1,uint8_t opt)
+static void viu_irq1_handler(uint32_t irqs_1,uint8_t opt)
 {
 	int i=0;
 	struct viu_dev_mgr *viu_mgr=get_viu_dev_mgr();
@@ -946,16 +928,18 @@ void viu_irq1_handler(uint32_t irqs_1,uint8_t opt)
 		d_inf(D_INF_INFO,"VIU%d_DLLLOCK1=========\n",opt);
 	}
 	if ( irqs_1 & VIU_INT_INTCAPOVER0 ) {
+		capovercnt++;
 		d_inf(D_INF_ERR,"VIU%d_CAPOVER0xxxxxxxx\n",opt);
 	}
 	if ( irqs_1 & VIU_INT_INTCAPOVER1 ) {
+		capovercnt++;
 		d_inf(D_INF_ERR,"VIU%d_CAPOVER1xxxxxxxx\n",opt);
 	}
 	return;
 }
 
 
-void viu_irq2_handler(uint32_t irqs_2,uint8_t opt)
+static void viu_irq2_handler(uint32_t irqs_2,uint8_t opt)
 {
 	int i=0;
 	viu_cfg_info * info = get_cfg_info(opt);
@@ -1093,7 +1077,7 @@ void viu_soft_reset(void)
 	viu_reg_set_bit(dts_info->vioaph_base+OFFSET_MODULE_SOFT_RESET,BIT(5));
 }
 
-void viu_wbuf_arrange(struct viu_dev_mgr *viu_mgr,uint8_t cmp_en,uint8_t wout_fmt,uint8_t opt)
+static void viu_wbuf_arrange(struct viu_dev_mgr *viu_mgr,uint8_t cmp_en,uint8_t wout_fmt,uint8_t opt)
 {
 	uint8_t pos0 = 0x50;//ec write buf
 	uint8_t pos1 = 0xa0;//y write buf
@@ -1197,7 +1181,7 @@ void viu_set_pinmux_and_ad_clk(void)
 	viu_reg_write(dts_info->viuclksel_base+0x240,0x1);//sel CKG_VI_ADC_REF0 27m
 	viu_reg_write(dts_info->viuclksel_base+0x244,0x1);//sel CKG_VI_ADC_REF1 27m
 }
-void viu_qos_set(void)
+static void viu_qos_set(void)
 {
 	uint8_t w_low_qos=15;//0-15
 	uint8_t w_high_qos=15;
@@ -1242,21 +1226,12 @@ void viu_set_gpio(void)
 	viu_reg_write(dts_info->gpio0_base,0x60);//value
 }
 
-void viu_set_stride_byEc(viu_ch_info *ch_info,uint16_t w,uint16_t ec_en,uint16_t ec_mode)
+uint16_t viu_get_stride_byEc(uint16_t w,uint16_t ec_en,uint16_t ec_mode);
+
+static void viu_set_stride_byEc(viu_ch_info *ch_info,uint16_t w,uint16_t ec_en,uint16_t ec_mode)
 {
-	uint16_t stride = w;
-	if(ec_en){
-		w = ALIGN_TO(w,128);
-		if(ec_mode == T_1DCMP_128BYTE){
-			stride = w*128/128;
-		}
-		else if(ec_mode == T_1DCMP_160BYTE){
-			stride = w*160/128;//160byte cmp
-		}
-		else{
-			stride = w*192/128;//192byte cmp
-		}
-	}
+	uint16_t stride = viu_get_stride_byEc(w,ec_en,ec_mode);
+
 	ch_info->y_stride = stride;
 	ch_info->c_stride = stride;
 }
@@ -1264,7 +1239,13 @@ void viu_set_stride_byEc(viu_ch_info *ch_info,uint16_t w,uint16_t ec_en,uint16_t
 uint16_t viu_get_stride_byEc(uint16_t w,uint16_t ec_en,uint16_t ec_mode)
 {
 	uint16_t stride = w;
+	uint16_t rest = 0;
 	if(ec_en){
+		//up to 32 pixels past a block of 128 take 64 bytes
+		if((w & 0x7f) >= 1 && (w & 0x7f) <= 32){
+			rest = 0x40;
+			w &= ~0x7f;
+		}
 		w = ALIGN_TO(w,128);
 		if(ec_mode == T_1DCMP_128BYTE){
 			stride = w*128/128;
@@ -1275,11 +1256,12 @@ uint16_t viu_get_stride_byEc(uint16_t w,uint16_t ec_en,uint16_t ec_mode)
 		else{
 			stride = w*192/128;
 		}
+		stride += rest;
 	}
 	return stride;
 }
 
-uint16_t viu_get_mirror_minus(uint16_t w,uint16_t ec_en,uint16_t ec_mode)
+static uint16_t viu_get_mirror_minus(uint16_t w,uint16_t ec_en,uint16_t ec_mode)
 {
 	uint16_t coef = 128;
 	if(w%128 == 0){
@@ -1301,12 +1283,16 @@ uint16_t viu_get_mirror_minus(uint16_t w,uint16_t ec_en,uint16_t ec_mode)
 	return coef;
 }
 
-void viu_set_sc(viu_ch_info *ch_info,uint16_t src_w,uint16_t sc_ratio)
+static void viu_set_sc(viu_ch_info *ch_info,uint16_t src_w,uint16_t sc_ratio)
 {
 	uint32_t sc_ratio_regvalue=0;
 	uint32_t sc_phase_regvalue=0;
 	uint32_t scoef=0;
 	uint16_t outw=0;
+	//4 taps only do 2x
+	if(sc_ratio >= 3)
+		ch_info->ch_scl_mode = T_SC_2TAP_MODE;
+
 	if(ch_info->ch_scl_mode == T_SC_2TAP_MODE){
 #if 0
 		//auto coef
@@ -1329,20 +1315,6 @@ void viu_set_sc(viu_ch_info *ch_info,uint16_t src_w,uint16_t sc_ratio)
 	ch_info->ch_scl_xratio = sc_ratio_regvalue;
 	ch_info->ch_scl_w = outw;
 	return;
-}
-int viu_is_open_dropframe(viu_ch_info *ch_info)
-{
-	uint8_t src_frame_rate;
-	uint8_t dst_frame_rate;
-	src_frame_rate = ch_info->ch_frame_ctrl.src_frame_rate;
-	dst_frame_rate = ch_info->ch_frame_ctrl.dst_frame_rate;
-	if(src_frame_rate>30)
-		return 0;
-	if(dst_frame_rate>30)
-		return 0;
-	if(dst_frame_rate>=src_frame_rate)
-		return 0;
-	return 1;
 }
 /*note:for two reasons,should better make first frame not drop
 reason1:on screen more faster
@@ -1442,7 +1414,7 @@ void viu_set_dropframe(viu_ch_info *ch_info,int opt,int chn_id)
 	{
 		goto EXIT;
 	}
-	step = src_frame_rate/dst_frame_rate;
+	step = dst_frame_rate ? src_frame_rate/dst_frame_rate : 0;
 	gap = src_frame_rate-(step*dst_frame_rate);
 	if(gap>0)
 		add_base_mod = dst_frame_rate/gap;
@@ -1541,10 +1513,14 @@ void viu_fix_block_para_in_vdsen(viu_ch_info *ch_info)
 	}
 	if(ch_info->ch_output_cfg.downsamplebypass == 0){
 		for(i=0;i<MAX_BLOCK_NUM;i++){
+			ch_info->ch_block_info[i].b_startx /= ch_info->ch_downsubsample == 1 ? 4 : 2;
+			ch_info->ch_block_info[i].b_w /= ch_info->ch_downsubsample == 1 ? 4 : 2;
+		}
+	}
+	if(ch_info->field_sensor_flag){
+		for(i=0;i<MAX_BLOCK_NUM;i++){
 			ch_info->ch_block_info[i].b_starty /=2;
-			ch_info->ch_block_info[i].b_startx /=2;
 			ch_info->ch_block_info[i].b_h /=2;
-			ch_info->ch_block_info[i].b_w /=2;
 		}
 	}
 }
@@ -1570,7 +1546,7 @@ void viu_set_block_bypass(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 			viu_reg_clear_bit(base_addr+offset,BIT(i+11));
 	}
 }
-void viu_init_chn_stream(viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap,uint8_t enable)
+static void viu_init_chn_stream(viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap,uint8_t enable)
 {
 	uint8_t i=0;
 	uint8_t ec_enable=0;
@@ -1603,6 +1579,8 @@ void viu_init_chn_stream(viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bit
 				ch_info->ch_lineovf_cnt = 0;
 				ch_info->ch_fieldovf_cnt = 0;
 				ch_info->ch_usebusy1_cnt = 0;
+				ch_info->ch_lostint_cnt = 0;
+				ch_info->ch_lostsync_cnt = 0;
 				ch_info->mask_dy_update_flag = 0;
 				ch_info->ch_stop_state = VIUSTOP_NOSTOP;
 				ch_info->ch_sync_state = VIU_CH_NOSYNC;
@@ -1789,7 +1767,7 @@ int viu_init_dev_cfg(void)
 	return 0;
 }
 
-int viu_reset_viu_mgr_2default(void)
+static int viu_reset_viu_mgr_2default(void)
 {
 	int i=0;
 	struct viu_dev_mgr *viu_mgr = get_viu_dev_mgr();
@@ -1830,7 +1808,7 @@ int viu_reset_viu_mgr_2default(void)
 	return 0;
 }	
 
-int viu_reset_chninfo_bq_2default(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
+static int viu_reset_chninfo_bq_2default(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
 {
 	int i=0;int j=0;
 	viu_ch_info *ch_info = NULL;
@@ -1900,7 +1878,7 @@ int viu_reset_chninfo_bq_2default(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cf
 	return 0;
 }
 
-int viu_reset_bq_2default(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
+static int viu_reset_bq_2default(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
 {
 	int i=0;int j=0;
 	struct viu_buf_queue *buf_queue =  NULL;
@@ -1966,10 +1944,30 @@ int viu_reset_bq_2default(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,u
 }
 
 
-int viu_flush_bufq(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
+/*
+ * The tasklets move buffers between the same queues, and an interrupt that
+ * came before the channel stopped can still run one: keep them out while the
+ * queues are flushed and set up again.
+ */
+static void viu_hold_tasklets(struct viu_dev_mgr *viu_mgr)
+{
+	int i;
+
+	for(i=0;i<VIU_DEV_CNT;i++)
+		tasklet_disable(&viu_mgr->viu_tasklet.tasklet[i]);
+}
+
+static void viu_release_tasklets(struct viu_dev_mgr *viu_mgr)
+{
+	int i;
+
+	for(i=0;i<VIU_DEV_CNT;i++)
+		tasklet_enable(&viu_mgr->viu_tasklet.tasklet[i]);
+}
+
+static int viu_flush_bufq(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
 {
 	int i=0;int j=0;
-	viu_ch_info *ch_info = NULL;
 	struct viu_buf_queue *buf_queue =  NULL;
 	struct viu_qbuf_buffer_info *buf_item = NULL;
 	struct viu_dev_mgr *viu_mgr= buf_mgr->viu_mgr;
@@ -1977,7 +1975,6 @@ int viu_flush_bufq(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t 
 	for(i=0;i<VIU_CHN_MAX;i++)
 	{
 		if(chnopt_bitmap & BIT(i)){
-			ch_info = &cfg_info->ch_info[i];
 			if(opt == VIU_LLD_OPT_MASTER)
 				buf_queue=&buf_mgr->viu_master_bq[i];
 			else
@@ -1995,7 +1992,7 @@ int viu_flush_bufq(struct viu_buf_mgr * buf_mgr,viu_cfg_info * cfg_info,uint8_t 
 					ret_buf_info.buf_type = LLD_INVALID_BUF;//flush buf
 					ret_buf_info.buf = buf_item->buf;
 					ret_buf_info.buf.frmae_id = 0;
-					viu_mgr->hld_ctx.delivery_buf_cb(&ret_buf_info,lld_cb_info,viu_mgr->hld_ctx.priv_data);
+					viu_deliver(viu_mgr,&ret_buf_info,lld_cb_info);
 					buf_item->buf_status = VIU_BUFSTS_INITED;
 				}
 			}
@@ -2023,7 +2020,7 @@ static void viu_disirq_send_cb(uint8_t opt,uint8_t chn,viu_ch_info *chn_info)
 	ret_buf_info.frame_type = chn_info->ch_eof_cnt%2 == 0?VIU_LLD_FIELD_TOP :VIU_LLD_FIELD_BOTTOM;
 	//d_inf(D_INF_INFO,"viuirq:eof:opt:%d,chn_id:%d,frameid:%d,frame_type:%d,yadd:0x%x\n",opt,chn_id,ret_buf_info.buf.frmae_id,ret_buf_info.frame_type,ret_buf_info.buf.phyAddr[0]);
 	}
-	viu_mgr->hld_ctx.delivery_buf_cb(&ret_buf_info,lld_cb_info,viu_mgr->hld_ctx.priv_data);
+	viu_deliver(viu_mgr,&ret_buf_info,lld_cb_info);
 	chn_info->ch_eof_cnt++;
 }
 void viu_disirq_tasklet_hdl(unsigned long data)
@@ -2102,7 +2099,33 @@ static enum hrtimer_restart hrtimer_fakeirq_buf_handle(struct hrtimer *timer)
 }  
 #endif
 
-int viu_start_disirq_work(struct viu_dev_mgr * viu_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
+/* The channels' dis_irq must be 0, or the handler starts its timer again */
+static void viu_cancel_disirq_timer(struct viu_dev_mgr *viu_mgr,uint8_t opt,uint32_t chnopt_bitmap)
+{
+	struct viu_chn_hr_timer *t;
+	int i;
+
+	for(i=0;i<VIU_CHN_MAX;i++){
+		t = &viu_mgr->viu_disirq_work.viu_hr_timer[opt][i];
+		if((chnopt_bitmap & BIT(i)) && t->ht_timer_inited)
+			hrtimer_cancel(&t->hr_timer);
+	}
+}
+
+/* For the end of the driver: no timer and no work after this */
+void viu_stop_timers(struct viu_dev_mgr *viu_mgr)
+{
+	int opt;
+
+	for(opt=0;opt<VIU_DEV_CNT;opt++){
+		viu_set_chn_disirqmode(&viu_mgr->viu_item[opt],opt,0xff,0);
+		viu_cancel_disirq_timer(viu_mgr,opt,0xff);
+	}
+	if(viu_mgr->dig_work.inited)
+		viu_dig_work_disable(viu_mgr);
+}
+
+static int viu_start_disirq_work(struct viu_dev_mgr * viu_mgr,viu_cfg_info * cfg_info,uint8_t opt,uint32_t chnopt_bitmap)
 {
 	int i=0;
 	viu_ch_info *ch_info = NULL;
@@ -2112,9 +2135,7 @@ int viu_start_disirq_work(struct viu_dev_mgr * viu_mgr,viu_cfg_info * cfg_info,u
 		if(chnopt_bitmap & BIT(i)){
 			ch_info = &cfg_info->ch_info[i];
 			fps=ch_info->ch_frame_ctrl.dst_frame_rate;
-			if(viu_mgr->sensor_info[i].field_sensor_flag)
-				fps*=2;
-			ch_info->timework_delay_time = 1000/fps;
+			ch_info->timework_delay_time = viu_frame_ms(fps);
 #if VIU_USE_HRTIMER
 			d_inf(D_INF_INFO,"opt%d_ch%d start hrtimer:%dms,fps:%d\n",opt,i,ch_info->timework_delay_time,fps);
 			if(viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].ht_timer_inited == 0){
@@ -2136,7 +2157,7 @@ int viu_start_disirq_work(struct viu_dev_mgr * viu_mgr,viu_cfg_info * cfg_info,u
 	return 0;
 
 }
-int viu_max_sensor_w(struct viu_dev_mgr *viu_mgr,int port_id)
+static int viu_max_sensor_w(struct viu_dev_mgr *viu_mgr,int port_id)
 {
 	int i=0;
 	int sensor_w = viu_mgr->sensor_info[port_id*4].sensor_size.w;
@@ -2151,10 +2172,9 @@ int viu_max_sensor_w(struct viu_dev_mgr *viu_mgr,int port_id)
 #if 0 /*def CONFIG_VIDEO_MOLCHIP_TP28XX*/
 extern int mc_tp2828_module_init(int mux_num,int fps_mode,int port_id,int is_dll_mode,viu_lld_sensor_info sensor_info[VIU_CHN_MAX]);
 #else
-extern int tp2828_module_init(int mux_num,int fps_mode,int port_id,int is_dll_mode,viu_lld_sensor_info sensor_info[VIU_CHN_MAX]);
 #endif
 
-int viu_ad_stream_on(struct viu_dev_mgr *viu_mgr,int port_id)
+static int viu_ad_stream_on(struct viu_dev_mgr *viu_mgr,int port_id)
 {
 	viu_cfg_info * master_cfg_info = &viu_mgr->viu_item[VIU_LLD_OPT_MASTER];
 	int fps_mode = viu_mgr->sensor_info[port_id*4].sensor_fps;
@@ -2206,7 +2226,7 @@ int viu_ad_stream_on(struct viu_dev_mgr *viu_mgr,int port_id)
 	return 0;
 }
 
-int viu_chn_already_streamon(viu_cfg_info *viu_info,uint32_t chnopt_bitmap)
+static int viu_chn_already_streamon(viu_cfg_info *viu_info,uint32_t chnopt_bitmap)
 {
 	int i=0;
 	viu_ch_info *ch_info = NULL;
@@ -2222,22 +2242,7 @@ int viu_chn_already_streamon(viu_cfg_info *viu_info,uint32_t chnopt_bitmap)
 	return 0;
 }
 
-int viu_chn_set_syncstatus(viu_cfg_info *viu_info,uint32_t chnopt_bitmap,uint8_t status)
-{
-	int i=0;
-	viu_ch_info *ch_info = NULL;
-	for(i=0;i<VIU_CHN_MAX;i++){
-		if(chnopt_bitmap & BIT(i)){
-			ch_info = &viu_info->ch_info[i];
-			if(ch_info->ch_en){
-				ch_info->ch_sync_state = status;
-			}
-		}
-	}
-	return 0;
-}
-
-int viu_chn_already_streamoff(viu_cfg_info *viu_info,uint32_t chnopt_bitmap)
+static int viu_chn_already_streamoff(viu_cfg_info *viu_info,uint32_t chnopt_bitmap)
 {
 	int i=0;
 	viu_ch_info *ch_info = NULL;
@@ -2252,28 +2257,28 @@ int viu_chn_already_streamoff(viu_cfg_info *viu_info,uint32_t chnopt_bitmap)
 	}
 	return 0;
 }
-int viu_have_port0_chn(uint32_t chnopt_bitmap)
+static int viu_have_port0_chn(uint32_t chnopt_bitmap)
 {
 	if(chnopt_bitmap&0x0f)
 		return 1;
 	else
 		return 0;
 }
-int viu_have_port1_chn(uint32_t chnopt_bitmap)
+static int viu_have_port1_chn(uint32_t chnopt_bitmap)
 {
 	if(chnopt_bitmap&0xf0)
 		return 1;
 	else
 		return 0;
 }
-int viu_port0_allchn_closed(uint32_t chnopt_bitmap)
+static int viu_port0_allchn_closed(uint32_t chnopt_bitmap)
 {
 	if((chnopt_bitmap&0x0f) == 0)
 		return 1;
 	else
 		return 0;
 }
-int viu_port1_allchn_closed(uint32_t chnopt_bitmap)
+static int viu_port1_allchn_closed(uint32_t chnopt_bitmap)
 {
 	if((chnopt_bitmap&0xf0) == 0)
 		return 1;
@@ -2302,14 +2307,16 @@ int viu_dev_chn_dis_irq(viu_lld_stream_info * stream_info)
 	{
 		viu_set_chn_disirqmode(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap,1);
 		viu_set_chn_disirqmode(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap,1);
-		//viu_force_streamoff_chn(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
-		//viu_force_streamoff_chn(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
+		viu_force_streamoff_chn(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
+		viu_force_streamoff_chn(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
 		//flush buf to HLD
+		viu_hold_tasklets(viu_mgr);
 		viu_flush_bufq(&viu_mgr->buf_mgr,slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
 		viu_flush_bufq(&viu_mgr->buf_mgr,master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
 		//reset bq
 		viu_reset_bq_2default(&viu_mgr->buf_mgr,slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
 		viu_reset_bq_2default(&viu_mgr->buf_mgr,master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
+		viu_release_tasklets(viu_mgr);
 		//start timer
 		viu_start_disirq_work(viu_mgr,slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
 		viu_start_disirq_work(viu_mgr,master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
@@ -2327,7 +2334,10 @@ int viu_dev_chn_en_irq(viu_lld_stream_info * stream_info)
 	d_inf(D_INF_INFO,"viu_dev_chn_en_irq:master:0x%x,slave:0x%x.portstream:%d-%d\n",stream_info->master_chnopt_bitmap,stream_info->slave_chnopt_bitmap,viu_mgr->portstreamon[0],viu_mgr->portstreamon[1]);
 	viu_set_chn_disirqmode(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap,0);
 	viu_set_chn_disirqmode(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap,0);
-	//msleep(50);
+	viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
+	viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
+	viu_init_chn_stream(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap,1);
+	viu_init_chn_stream(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap,1);
 	viu_set_chn_cfg_to_reg(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
 	viu_set_chn_cfg_to_reg(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
 	for(i=0;i<VIU_CHN_MAX;i++){
@@ -2376,9 +2386,14 @@ int viu_dev_stream_on(viu_lld_stream_info * stream_info)
 		viu_start_disirq_work(viu_mgr,master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
 		return 0;
 	}
+	if(viu_chn_already_streamon(master_cfg_info,stream_info->master_chnopt_bitmap)||
+		viu_chn_already_streamon(slave_cfg_info,stream_info->slave_chnopt_bitmap))
+		return -EBUSY;
 	/*disable disirqmode*/
 	viu_set_chn_disirqmode(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap,0);
 	viu_set_chn_disirqmode(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap,0);
+	viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
+	viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
 	if(!viu_testmode_is_en(master_cfg_info) && viu_mgr->viu_ctl_ad_flag == VIU_LLD_TRUE){
 		if((viu_mgr->port_on_ctl[0] == 1 )&&viu_have_port0_chn(stream_info->master_chnopt_bitmap) && viu_mgr->ad_on[VIU_LLD_PORT0] == VIU_LLD_FALSE){
 			viu_ad_stream_on(viu_mgr,VIU_LLD_PORT0);
@@ -2405,11 +2420,7 @@ int viu_dev_stream_on(viu_lld_stream_info * stream_info)
 	}
 	//stream on channel
 	//already stream on port,just stream on channel
-	if(viu_chn_already_streamon(master_cfg_info,stream_info->master_chnopt_bitmap)||
-		viu_chn_already_streamon(slave_cfg_info,stream_info->slave_chnopt_bitmap)){
-		BUG_ON(1);
-		return -1;
-	}
+
 	viu_init_chn_stream(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap,1);
 	viu_init_chn_stream(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap,1);
 	viu_set_chn_cfg_to_reg(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
@@ -2441,7 +2452,7 @@ int viu_dev_stream_on(viu_lld_stream_info * stream_info)
 		viu_set_stream_port(slave_cfg_info,VIU_LLD_OPT_SLAVE,VIU_LLD_PORT0,1);
 		viu_set_stream_port(master_cfg_info,VIU_LLD_OPT_MASTER,VIU_LLD_PORT0,1);
 		viu_mgr->portstreamon[0] = VIU_LLD_TRUE;
-		viu_mgr->port_on_ctl[0] = 0;
+
 	}
 	if(viu_have_port1_chn(stream_info->master_chnopt_bitmap) && viu_mgr->portstreamon[1] == VIU_LLD_FALSE)
 	{
@@ -2451,7 +2462,7 @@ int viu_dev_stream_on(viu_lld_stream_info * stream_info)
 		viu_set_stream_port(slave_cfg_info,VIU_LLD_OPT_SLAVE,VIU_LLD_PORT1,1);
 		viu_set_stream_port(master_cfg_info,VIU_LLD_OPT_MASTER,VIU_LLD_PORT1,1);
 		viu_mgr->portstreamon[1] = VIU_LLD_TRUE;
-		viu_mgr->port_on_ctl[1] = 0;
+
 	}
 	d_inf(D_INF_INFO,"viu_dev_stream_on cost:%lldus\n",ktime_us_delta(ktime_get(), t_start));
 	return 0;
@@ -2476,7 +2487,8 @@ int viu_dev_stream_off(viu_lld_stream_info * stream_info)
 		/*stream off in no bt656 data inject*/
 		viu_set_chn_disirqmode(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap,0);
 		viu_set_chn_disirqmode(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap,0);
-		//msleep(50);
+		viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
+		viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
 		return 0;
 	}
 
@@ -2494,6 +2506,13 @@ int viu_dev_stream_off(viu_lld_stream_info * stream_info)
 	if(stop_irq_mode == VIU_CMD_STREAMOFF_MODE)
 		return 0;
 
+	//the channels' settings, and with them dis_irq, are cleared below
+	viu_set_chn_disirqmode(slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap,0);
+	viu_set_chn_disirqmode(master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap,0);
+	viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
+	viu_cancel_disirq_timer(viu_mgr,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
+
+	viu_hold_tasklets(viu_mgr);
 	//flush buf to HLD
 	viu_flush_bufq(&viu_mgr->buf_mgr,slave_cfg_info,VIU_LLD_OPT_SLAVE,stream_info->slave_chnopt_bitmap);
 	viu_flush_bufq(&viu_mgr->buf_mgr,master_cfg_info,VIU_LLD_OPT_MASTER,stream_info->master_chnopt_bitmap);
@@ -2528,6 +2547,7 @@ int viu_dev_stream_off(viu_lld_stream_info * stream_info)
 		//slave_cfg_info->port_info[1] = viu_master_def_port;
 		//memset(&viu_mgr->sensor_info[4],0,sizeof(viu_lld_sensor_info)*PORT_MAX_MUX_NUM);
 	}
+	viu_release_tasklets(viu_mgr);
 	if(viu_mgr->portstreamon[0] == VIU_LLD_FALSE && viu_mgr->portstreamon[1] == VIU_LLD_FALSE ){
 		d_inf(D_INF_INFO,"auto reset all\n");
 		enable_viu_irq_handler(0);
@@ -2540,7 +2560,7 @@ int viu_dev_stream_off(viu_lld_stream_info * stream_info)
 	return 0;
 }
 
-int viu_shakebuf_chn(uint8_t opt,uint32_t chnopt_bitmap)
+static int viu_shakebuf_chn(uint8_t opt,uint32_t chnopt_bitmap)
 {
 	int i=0;
 	struct viu_dev_mgr *viu_mgr=get_viu_dev_mgr();
@@ -2552,7 +2572,7 @@ int viu_shakebuf_chn(uint8_t opt,uint32_t chnopt_bitmap)
 	
 	return 0;
 }
-void viu_overflow_recovery_core(void)
+static void viu_overflow_recovery_core(void)
 {
 	int i=0;
 	int ret=0;
@@ -2563,6 +2583,9 @@ void viu_overflow_recovery_core(void)
 	d_inf(D_INF_INFO,"viu_overflow_recovery_work");
 	mutex_lock(&viu_mgr->viu_mgr_lock);
 	viu_mgr->overflow_work_status = VIU_WORK_STATUS_WORK_END;
+	//the last channel can have stopped since the interrupt
+	if(!master_cfg_info->ch_enable && !slave_cfg_info->ch_enable)
+		goto out;
 	viu_set_stream_chn(slave_cfg_info,VIU_LLD_OPT_SLAVE,slave_cfg_info->ch_enable,0);
 	viu_set_stream_chn(master_cfg_info,VIU_LLD_OPT_MASTER,master_cfg_info->ch_enable,0);
 	msleep(150);
@@ -2601,13 +2624,13 @@ void viu_overflow_recovery_core(void)
 		if(master_cfg_info->ch_enable & BIT(i)){
 			ret =viu_streamon_fill_buf(&viu_mgr->buf_mgr,i,VIU_LLD_OPT_MASTER);
 			if(ret<0){
-				return;
+				goto out;
 			}
 		}
 		if(slave_cfg_info->ch_enable & BIT(i)){
 			ret =viu_streamon_fill_buf(&viu_mgr->buf_mgr,i,VIU_LLD_OPT_SLAVE);
 			if(ret<0){
-				return;
+				goto out;
 			}
 		}
 	}
@@ -2622,7 +2645,7 @@ void viu_overflow_recovery_core(void)
 		viu_set_stream_port(slave_cfg_info,VIU_LLD_OPT_SLAVE,VIU_LLD_PORT0,1);
 		viu_set_stream_port(master_cfg_info,VIU_LLD_OPT_MASTER,VIU_LLD_PORT0,1);
 		viu_mgr->portstreamon[0] = VIU_LLD_TRUE;
-		viu_mgr->port_on_ctl[0] = 0;
+
 	}
 	if(viu_have_port1_chn(master_cfg_info->ch_enable) && viu_mgr->portstreamon[1] == VIU_LLD_FALSE)
 	{
@@ -2632,8 +2655,9 @@ void viu_overflow_recovery_core(void)
 		viu_set_stream_port(slave_cfg_info,VIU_LLD_OPT_SLAVE,VIU_LLD_PORT1,1);
 		viu_set_stream_port(master_cfg_info,VIU_LLD_OPT_MASTER,VIU_LLD_PORT1,1);
 		viu_mgr->portstreamon[1] = VIU_LLD_TRUE;
-		viu_mgr->port_on_ctl[1] = 0;
+
 	}
+out:
 	mutex_unlock(&viu_mgr->viu_mgr_lock);
 	return;
 }
@@ -2651,6 +2675,7 @@ int viu_dev_close_port(int port_id)
 		viu_set_stream_port(slave_cfg_info,VIU_LLD_OPT_SLAVE,port_id,0);
 		viu_set_stream_port(master_cfg_info,VIU_LLD_OPT_MASTER,port_id,0);
 		viu_mgr->portstreamon[port_id] = VIU_LLD_FALSE;
+		viu_hold_tasklets(viu_mgr);
 		//return all buf that enqueue but not stream on by hld
 		viu_flush_bufq(&viu_mgr->buf_mgr,slave_cfg_info,VIU_LLD_OPT_SLAVE,
 					(port_id==0)?0x0f:0xf0);
@@ -2661,11 +2686,13 @@ int viu_dev_close_port(int port_id)
 					(port_id==0)?0x0f:0xf0);
 		viu_reset_chninfo_bq_2default(&viu_mgr->buf_mgr,master_cfg_info,VIU_LLD_OPT_MASTER,
 					(port_id==0)?0x0f:0xf0);
+		viu_release_tasklets(viu_mgr);
 	}
 	master_cfg_info->port_info[port_id] = viu_master_def_port;
 	slave_cfg_info->port_info[port_id] = viu_master_def_port;
 	memset(&viu_mgr->sensor_info[port_id*4],0,sizeof(viu_lld_sensor_info)*PORT_MAX_MUX_NUM);
-	if(viu_mgr->portstreamon[0] == VIU_LLD_FALSE && viu_mgr->portstreamon[1] == VIU_LLD_FALSE ){
+	if(viu_mgr->portstreamon[0] == VIU_LLD_FALSE && viu_mgr->portstreamon[1] == VIU_LLD_FALSE &&
+		viu_mgr->port_on_ctl[0] == 0 && viu_mgr->port_on_ctl[1] == 0){
 		d_inf(D_INF_INFO,"all close,reset all\n");
 		enable_viu_irq_handler(0);
 		viu_reset_viu_mgr_2default();
@@ -2683,7 +2710,14 @@ void viu_lld_soft_reset(void)
 	mdelay(1);
 	viu_soft_release_reset();
 }
-void viu_lld_dump_mgr()
+#define dump(s, fmt, arg...) do {			\
+	if (s)						\
+		seq_printf(s, fmt, ##arg);		\
+	else						\
+		pr_err(fmt, ##arg);			\
+} while (0)
+
+void viu_lld_dump_mgr(struct seq_file *s)
 {
 	int ch=0;
 	int port=0;
@@ -2696,23 +2730,22 @@ void viu_lld_dump_mgr()
 	int hsd_en = 0;
 	int scl_num = 0;
 	int vds_en = 0;
-	int out_w = 0;
-	int out_h = 0;
 	int ec_enable;
 	int ec_mode;
 	struct viu_dev_mgr *viu_mgr = get_viu_dev_mgr();
-	pr_err("viu_mgr->overflow_cnt:%d\n",viu_mgr->overflow_cnt);
-	pr_err("viu_lld_dump_mgr,portstream:%d-%d,ad_on[0]:%d-ad_on[1]%d,viu_ctl_ad_flag:%d============\n",
+	dump(s,"viu_mgr->overflow_cnt:%d.lostsynccnt:%d,CAPOVERcnt:%d,lostintcnt:%d\n",
+		viu_mgr->overflow_cnt,lostsynccnt,capovercnt,lostintcnt);
+	dump(s,"viu_lld_dump_mgr,portstream:%d-%d,ad_on[0]:%d-ad_on[1]%d,viu_ctl_ad_flag:%d============\n",
 				viu_mgr->portstreamon[0],viu_mgr->portstreamon[1],viu_mgr->ad_on[0],viu_mgr->ad_on[1],viu_mgr->viu_ctl_ad_flag);
 	for(opt=VIU_LLD_OPT_MASTER;opt<=VIU_LLD_OPT_SLAVE;opt++){
 		viu_item = &viu_mgr->viu_item[opt];
 		ec_enable = viu_item->cmp_en;
 		ec_mode = viu_item->viu_enc.bytemode;
-		pr_err("viu%d,ch_enable:0x%x,cmp_en:%d============\n",opt,viu_item->ch_enable,viu_item->cmp_en);
+		dump(s,"viu%d,ch_enable:0x%x,cmp_en:%d============\n",opt,viu_item->ch_enable,viu_item->cmp_en);
 		for(port=0;port<MAX_PORT_NUM;port++)
 		{
 			port_info = &viu_item->port_info[port];
-			pr_err("viu%d port%d,capen:%d,edgemode:%d,reverseData:%d,interleavemode:%d,muxmode:%d\n",opt,port,port_info->port_cap.capen,port_info->port_cap.edgemode,
+			dump(s,"viu%d port%d,capen:%d,edgemode:%d,reverseData:%d,interleavemode:%d,muxmode:%d\n",opt,port,port_info->port_cap.capen,port_info->port_cap.edgemode,
 				port_info->port_cap.reverseData,port_info->port_cfg.interleavemode,port_info->port_cfg.muxmode);
 		}
 		for(ch=0;ch<VIU_CHN_MAX;ch++)
@@ -2723,13 +2756,11 @@ void viu_lld_dump_mgr()
 			hsd_en = ch_info->ch_output_cfg.hsden;
 			scl_num = ch_info->ch_scl_num;
 			vds_en = ch_info->ch_output_cfg.vdsen;
-			out_w = ch_info->ch_crop_w;
-			out_h = ch_info->ch_crop_h;
 
-			pr_err("%s,ch%d_cropwxh:%dx%d;outwxh:%dx%d,hds:%d-%d,hsd:%d-%d,vds:%d,stride:%d,ec:%d-%d,drop_en:%d,mirr:%d,flip:%d,disirq:%d,field_sensor_flag:%d\n",opt==VIU_LLD_OPT_MASTER?"Master":"Lite",ch,ch_info->ch_crop_w,ch_info->ch_crop_h,
-						out_w,out_h,ds_en,ch_downsubsample,hsd_en,scl_num,vds_en,ch_info->y_stride,ec_enable,ec_mode,ch_info->ch_frame_ctrl.dropframe_en,ch_info->mirr_en,ch_info->flip_en,ch_info->dis_irq,ch_info->field_sensor_flag);
+			dump(s,"%s,ch%d_cropwxh:%dx%d;outwxh:%dx%d,hds:%d-%d,hsd:%d-%d,vds:%d,stride:%d,ec:%d-%d,drop_en:%d,mirr:%d,flip:%d,disirq:%d,field_sensor_flag:%d\n",opt==VIU_LLD_OPT_MASTER?"Master":"Lite",ch,ch_info->ch_crop_w,ch_info->ch_crop_h,
+						ch_info->ch_out_w,ch_info->ch_out_h,ds_en,ch_downsubsample,hsd_en,scl_num,vds_en,ch_info->y_stride,ec_enable,ec_mode,ch_info->ch_frame_ctrl.dropframe_en,ch_info->mirr_en,ch_info->flip_en,ch_info->dis_irq,ch_info->field_sensor_flag);
 			if(ch_info->ch_frame_ctrl.dropframe_en){
-				pr_err("viu%d,ch%d,dropframe_en.srcfrate:%d,dstfrate:%d.mask:0x%x,len:%d\n",opt,ch,
+				dump(s,"viu%d,ch%d,dropframe_en.srcfrate:%d,dstfrate:%d.mask:0x%x,len:%d\n",opt,ch,
 					ch_info->ch_frame_ctrl.src_frame_rate,ch_info->ch_frame_ctrl.dst_frame_rate,ch_info->ch_rcv_mask0,ch_info->ch_frame_ctrl.masklen);
 			}
 		}

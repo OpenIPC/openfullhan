@@ -51,7 +51,7 @@ int viu_deinit(void)
 	return 0;
 }
 
-int viu_lld_set_hld_cb(struct viu_dev_mgr *viu_mgr,viu_lld_hld_cb_t *cb)
+static int viu_lld_set_hld_cb(struct viu_dev_mgr *viu_mgr,viu_lld_hld_cb_t *cb)
 {
 	viu_mgr->hld_ctx.delivery_buf_cb = cb->delivery_buf_cb;
 	viu_mgr->hld_ctx.priv_data = cb->priv_data;
@@ -61,7 +61,7 @@ int viu_lld_set_hld_cb(struct viu_dev_mgr *viu_mgr,viu_lld_hld_cb_t *cb)
 	return 0;
 }
 
-int viu_lld_set_port_info(struct viu_dev_mgr *viu_mgr,viu_lld_port_info *port_info)
+static int viu_lld_set_port_info(struct viu_dev_mgr *viu_mgr,viu_lld_port_info *port_info)
 {
 	viu_cfg_info * master_cfg_info = &viu_mgr->viu_item[VIU_LLD_OPT_MASTER];
 	viu_port_info *master_port = NULL;
@@ -98,7 +98,7 @@ int viu_lld_set_port_info(struct viu_dev_mgr *viu_mgr,viu_lld_port_info *port_in
 	return 0;
 }
 
-int viu_lld_set_cmp_info(struct viu_dev_mgr *viu_mgr,viu_lld_cmp_info *cmp_info)
+static int viu_lld_set_cmp_info(struct viu_dev_mgr *viu_mgr,viu_lld_cmp_info *cmp_info)
 {
 	viu_lld_opt_e opt = cmp_info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -113,7 +113,7 @@ int viu_lld_set_cmp_info(struct viu_dev_mgr *viu_mgr,viu_lld_cmp_info *cmp_info)
 	return 0;
 }
 
-int viu_lld_set_testmode(struct viu_dev_mgr *viu_mgr,viu_lld_testmode_info *testmode_info)
+static int viu_lld_set_testmode(struct viu_dev_mgr *viu_mgr,viu_lld_testmode_info *testmode_info)
 {
 	uint16_t w = testmode_info->w;
 	uint16_t h = testmode_info->h;
@@ -144,7 +144,7 @@ int viu_lld_set_testmode(struct viu_dev_mgr *viu_mgr,viu_lld_testmode_info *test
 	}
 	return 0;
 }
-int viu_lld_set_sensorinfo(struct viu_dev_mgr *viu_mgr,viu_lld_sensor_info *info)
+static int viu_lld_set_sensorinfo(struct viu_dev_mgr *viu_mgr,viu_lld_sensor_info *info)
 {
 	int i=0;
 	int j=0;
@@ -186,7 +186,7 @@ int viu_lld_set_sensorinfo(struct viu_dev_mgr *viu_mgr,viu_lld_sensor_info *info
 }
 
 
-int viu_lld_set_chn_block(struct viu_dev_mgr *viu_mgr,viu_lld_chn_block_en *info)
+static int viu_lld_set_chn_block(struct viu_dev_mgr *viu_mgr,viu_lld_chn_block_en *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -219,7 +219,7 @@ int viu_lld_set_chn_block(struct viu_dev_mgr *viu_mgr,viu_lld_chn_block_en *info
 	return 0;
 }
 
-int viu_lld_set_ds(struct viu_dev_mgr *viu_mgr,viu_lld_chn_ds_en *info)
+static int viu_lld_set_ds(struct viu_dev_mgr *viu_mgr,viu_lld_chn_ds_en *info,int enable)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -238,14 +238,14 @@ int viu_lld_set_ds(struct viu_dev_mgr *viu_mgr,viu_lld_chn_ds_en *info)
 		bit = find_first_bit(&map, BITS_PER_LONG);
 		map &= ~(1 << bit);
 		chn_id = bit;
-		cfg_info->ch_info[chn_id].ch_output_cfg.downsamplebypass = 0;
-		cfg_info->ch_info[chn_id].ch_downsubsample = info->ch_downsubsample;
-		d_inf(D_INF_INFO,"opt:%d,ch%d:set downsample\n",opt,chn_id);
+		cfg_info->ch_info[chn_id].ch_output_cfg.downsamplebypass = !enable;
+		cfg_info->ch_info[chn_id].ch_downsubsample = enable ? info->ch_downsubsample : 0;
+		d_inf(D_INF_INFO,"opt:%d,ch%d:set downsample:%d\n",opt,chn_id,enable);
 	}
 	return 0;
 }
 
-int viu_lld_set_src_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_frmrate *info)
+static int viu_lld_set_src_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_frmrate *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -272,7 +272,7 @@ int viu_lld_set_src_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_frmrate *info)
 	return 0;
 }
 
-int viu_lld_set_dst_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_frmrate *info)
+static int viu_lld_set_dst_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_frmrate *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -292,6 +292,7 @@ int viu_lld_set_dst_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_frmrate *info)
 		map &= ~(1 << bit);
 		chn_id = bit;
 		cfg_info->ch_info[chn_id].ch_frame_ctrl.dst_frame_rate = info->framerate;
+		cfg_info->ch_info[chn_id].timework_delay_time = viu_frame_ms(info->framerate);
 		if(cfg_info->ch_info[chn_id].ch_en){
 			viu_set_dropframe(&cfg_info->ch_info[chn_id],opt,chn_id);
 			cfg_info->ch_info[chn_id].mask_dy_update_flag |= VIU_DY_UPDATE_RATE;
@@ -300,7 +301,7 @@ int viu_lld_set_dst_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_frmrate *info)
 	return 0;
 }
 
-int viu_lld_set_hsd(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info)
+static int viu_lld_set_hsd(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int enable)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -319,12 +320,14 @@ int viu_lld_set_hsd(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info)
 		bit = find_first_bit(&map, BITS_PER_LONG);
 		map &= ~(1 << bit);
 		chn_id = bit;
-		cfg_info->ch_info[chn_id].ch_output_cfg.hsden = VIU_LLD_TRUE;
+		cfg_info->ch_info[chn_id].ch_output_cfg.hsden = enable;
+		if(enable)
+			cfg_info->ch_info[chn_id].ch_scl_num = info->append_value == 4 ? 4 : 2;
 	}
 	return 0;
 }
 
-int viu_lld_set_vds(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info)
+static int viu_lld_set_vds(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int enable)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -343,12 +346,12 @@ int viu_lld_set_vds(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info)
 		bit = find_first_bit(&map, BITS_PER_LONG);
 		map &= ~(1 << bit);
 		chn_id = bit;
-		cfg_info->ch_info[chn_id].ch_output_cfg.vdsen = VIU_LLD_TRUE;
+		cfg_info->ch_info[chn_id].ch_output_cfg.vdsen = enable;
 	}
 	return 0;
 }
 
-int viu_lld_set_crop(struct viu_dev_mgr *viu_mgr,viu_lld_chn_crop_en *info)
+static int viu_lld_set_crop(struct viu_dev_mgr *viu_mgr,viu_lld_chn_crop_en *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -376,7 +379,7 @@ int viu_lld_set_crop(struct viu_dev_mgr *viu_mgr,viu_lld_chn_crop_en *info)
 	}
 	return 0;
 }
-int viu_lld_set_chn_outfmt(struct viu_dev_mgr *viu_mgr,viu_lld_chn_outfmt *info)
+static int viu_lld_set_chn_outfmt(struct viu_dev_mgr *viu_mgr,viu_lld_chn_outfmt *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -400,7 +403,7 @@ int viu_lld_set_chn_outfmt(struct viu_dev_mgr *viu_mgr,viu_lld_chn_outfmt *info)
 	return 0;
 }
 
-int viu_lld_set_mirror(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int enable)
+static int viu_lld_set_mirror(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int enable)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -428,7 +431,7 @@ int viu_lld_set_mirror(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int 
 	return 0;
 }
 
-int viu_lld_set_flip(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int enable)
+static int viu_lld_set_flip(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int enable)
 {
 	viu_lld_opt_e opt = info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -452,13 +455,15 @@ int viu_lld_set_flip(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info,int en
 	return 0;
 }
 
-int viu_lld_get_chn_en(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info)
+static int viu_lld_get_chn_en(struct viu_dev_mgr *viu_mgr,viu_lld_chn_en_cfg *info)
 {
+	if(info->opt!=VIU_LLD_OPT_MASTER && info->opt!=VIU_LLD_OPT_SLAVE)
+		return -EINVAL;
 	info->en_bitmap = viu_mgr->viu_item[info->opt].ch_enable;
 	return 0;
 }
 
-int viu_lld_get_ysum(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_ysum(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -486,7 +491,7 @@ int viu_lld_get_ysum(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 	return 0;
 }
 
-int viu_lld_get_chn_blockinfo(struct viu_dev_mgr *viu_mgr,viu_lld_chn_block_info *info)
+static int viu_lld_get_chn_blockinfo(struct viu_dev_mgr *viu_mgr,viu_lld_chn_block_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -521,7 +526,7 @@ int viu_lld_get_chn_blockinfo(struct viu_dev_mgr *viu_mgr,viu_lld_chn_block_info
 	return 0;
 }
 
-int viu_lld_get_chn_src_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_src_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -550,7 +555,7 @@ int viu_lld_get_chn_src_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *
 #endif
 	return 0;
 }
-int viu_lld_get_chn_dst_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_dst_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -580,7 +585,7 @@ int viu_lld_get_chn_dst_frate(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *
 	return 0;
 }
 
-int viu_lld_get_chn_ds_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_ds_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -600,7 +605,9 @@ int viu_lld_get_chn_ds_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *in
 		bit = find_first_bit(&map, BITS_PER_LONG);
 		map &= ~(1 << bit);
 		chn_id = bit;
-		info->value[chn_id] = !cfg_info->ch_info[chn_id].ch_output_cfg.downsamplebypass;
+		//0:off,1:2x,2:4x
+		if(!cfg_info->ch_info[chn_id].ch_output_cfg.downsamplebypass)
+			info->value[chn_id] = cfg_info->ch_info[chn_id].ch_downsubsample ? 2 : 1;
 	}
 #if 0
 	for (i = 0; i < VIU_CHN_MAX; i++) {
@@ -610,7 +617,7 @@ int viu_lld_get_chn_ds_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *in
 	return 0;
 }
 
-int viu_lld_get_chn_hsd_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_hsd_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -630,7 +637,10 @@ int viu_lld_get_chn_hsd_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *i
 		bit = find_first_bit(&map, BITS_PER_LONG);
 		map &= ~(1 << bit);
 		chn_id = bit;
+		//0:off,1:2x,2:4x
 		info->value[chn_id] = cfg_info->ch_info[chn_id].ch_output_cfg.hsden;
+		if(info->value[chn_id] && cfg_info->ch_info[chn_id].ch_scl_num == 4)
+			info->value[chn_id] = 2;
 	}
 #if 0
 	for (i = 0; i < VIU_CHN_MAX; i++) {
@@ -640,7 +650,7 @@ int viu_lld_get_chn_hsd_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *i
 	return 0;
 }
 
-int viu_lld_get_chn_vds_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_vds_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -670,7 +680,7 @@ int viu_lld_get_chn_vds_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *i
 	return 0;
 }
 
-int viu_lld_get_chn_mir_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_mir_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -700,7 +710,7 @@ int viu_lld_get_chn_mir_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *i
 	return 0;
 }
 
-int viu_lld_get_chn_flip_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_flip_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -730,7 +740,7 @@ int viu_lld_get_chn_flip_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *
 	return 0;
 }
 
-int viu_lld_get_chn_outfmt_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_outfmt_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -760,7 +770,7 @@ int viu_lld_get_chn_outfmt_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info
 	return 0;
 }
 
-int viu_lld_get_chn_dig_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
+static int viu_lld_get_chn_dig_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -790,7 +800,47 @@ int viu_lld_get_chn_dig_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_get_info *i
 	return 0;
 }
 
-int viu_lld_get_chn_crop_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_crop_info *info)
+static int viu_lld_get_chn_dig_stat(struct viu_dev_mgr *viu_mgr,viu_lld_chn_dig_stat *info)
+{
+	viu_lld_opt_e opt = info->opt;
+	viu_ch_info *ch_info = NULL;
+	int i=0;
+
+	memset(info->stat,0,sizeof(info->stat));
+	if(opt!=VIU_LLD_OPT_MASTER && opt!=VIU_LLD_OPT_SLAVE)
+		return -EINVAL;
+
+	for (i = 0; i < VIU_CHN_MAX; i++) {
+		if(!(info->bitmap & BIT(i)))
+			continue;
+		ch_info = &viu_mgr->viu_item[opt].ch_info[i];
+		info->stat[i].lineovf_cnt = ch_info->ch_lineovf_cnt;
+		info->stat[i].fieldovf_cnt = ch_info->ch_fieldovf_cnt;
+		info->stat[i].lostint_cnt = ch_info->ch_lostint_cnt;
+		info->stat[i].lostsync_cnt = ch_info->ch_lostsync_cnt;
+		info->stat[i].overflow_cnt = viu_mgr->overflow_cnt;
+	}
+	return 0;
+}
+
+static int viu_lld_set_port_delay(struct viu_dev_mgr *viu_mgr,viu_lld_port_delay *info)
+{
+	if((unsigned int)info->port_id >= MAX_PORT_NUM)
+		return -EINVAL;
+	viu_mgr->viu_item[VIU_LLD_OPT_MASTER].port_info[info->port_id].port_dll.data_clk_delay = info->delay;
+	viu_mgr->viu_item[VIU_LLD_OPT_SLAVE].port_info[info->port_id].port_dll.data_clk_delay = info->delay;
+	return 0;
+}
+
+static int viu_lld_get_port_delay(struct viu_dev_mgr *viu_mgr,viu_lld_port_delay *info)
+{
+	if((unsigned int)info->port_id >= MAX_PORT_NUM)
+		return -EINVAL;
+	info->delay = viu_mgr->viu_item[VIU_LLD_OPT_MASTER].port_info[info->port_id].port_dll.data_clk_delay;
+	return 0;
+}
+
+static int viu_lld_get_chn_crop_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_crop_info *info)
 {
 	viu_lld_opt_e opt = info->opt;
 	int i=0;
@@ -818,7 +868,7 @@ int viu_lld_get_chn_crop_info(struct viu_dev_mgr *viu_mgr,viu_lld_chn_crop_info 
 	return 0;
 }
 
-int viu_lld_get_port_info(struct viu_dev_mgr *viu_mgr,viu_lld_port_info *port_info)
+static int viu_lld_get_port_info(struct viu_dev_mgr *viu_mgr,viu_lld_port_info *port_info)
 {
 	viu_cfg_info * master_cfg_info = &viu_mgr->viu_item[VIU_LLD_OPT_MASTER];
 	viu_port_info *master_port = NULL;
@@ -845,7 +895,7 @@ int viu_lld_get_port_info(struct viu_dev_mgr *viu_mgr,viu_lld_port_info *port_in
 	return 0;
 }
 
-int viu_lld_get_cmp_info(struct viu_dev_mgr *viu_mgr,viu_lld_cmp_info *cmp_info)
+static int viu_lld_get_cmp_info(struct viu_dev_mgr *viu_mgr,viu_lld_cmp_info *cmp_info)
 {
 	viu_lld_opt_e opt = cmp_info->opt;
 	viu_cfg_info * cfg_info = NULL;
@@ -859,7 +909,7 @@ int viu_lld_get_cmp_info(struct viu_dev_mgr *viu_mgr,viu_lld_cmp_info *cmp_info)
 	return 0;
 }
 
-int viu_lld_get_sensorinfo(struct viu_dev_mgr *viu_mgr,viu_lld_sensor_get_info *info)
+static int viu_lld_get_sensorinfo(struct viu_dev_mgr *viu_mgr,viu_lld_sensor_get_info *info)
 {
 	int i=0;
 	unsigned long map = info->bitmap;
@@ -880,12 +930,12 @@ int viu_lld_get_sensorinfo(struct viu_dev_mgr *viu_mgr,viu_lld_sensor_get_info *
 int viu_cmd(viu_lld_cmd_e cmd, void *arg)
 {
 	struct viu_dev_mgr *viu_mgr = get_viu_dev_mgr();
-	struct viu_buf_mgr *buf_mgr = &viu_mgr->buf_mgr;
-	struct viu_buf_queue *buf_queue = NULL;
-	viu_lld_buf_info *buf_info = NULL;
 	viu_lld_stream_info *tmparg = NULL;
 	int port_id=0;
 	int ret = 0;
+
+	if(viu_mgr == NULL)
+		return -ENODEV;
 	if(cmd!=VIU_CMD_ENQUEUE_BUF){
 		mutex_lock(&viu_mgr->viu_mgr_lock);
 	}
@@ -899,11 +949,20 @@ int viu_cmd(viu_lld_cmd_e cmd, void *arg)
 		case VIU_CMD_SET_CFGDATA_PORT_OPEN://int,means:portid
 			port_id = * (int *)arg;
 			d_inf(D_INF_INFO,"VIU_CMD_SET_CFGDATA_PORT_OPEN:%d\n",port_id);
+			if((unsigned int)port_id >= MAX_PORT_NUM){
+				ret = -EINVAL;
+				break;
+			}
 			viu_mgr->port_on_ctl[port_id]=1;
 			break;
 		case VIU_CMD_SET_CFGDATA_PORT_CLOSE://int,means:portid
 			port_id = * (int *)arg;
 			d_inf(D_INF_INFO,"VIU_CMD_SET_CFGDATA_PORT_CLOSE:%d\n",port_id);
+			if((unsigned int)port_id >= MAX_PORT_NUM){
+				ret = -EINVAL;
+				break;
+			}
+			viu_mgr->port_on_ctl[port_id]=0;
 			viu_dev_close_port(port_id);
 			break;
 		case VIU_CMD_SET_CFGDATA_CMP_INFO://viu_lld_cmp_info
@@ -931,13 +990,31 @@ int viu_cmd(viu_lld_cmd_e cmd, void *arg)
 			ret = viu_lld_set_dst_frate(viu_mgr,(viu_lld_chn_frmrate *)arg);
 			break;
 		case VIU_CMD_SET_CHN_DS_EN://viu_lld_chn_ds_en
-			ret = viu_lld_set_ds(viu_mgr,(viu_lld_chn_ds_en *)arg);
+			ret = viu_lld_set_ds(viu_mgr,(viu_lld_chn_ds_en *)arg,1);
+			break;
+		case VIU_CMD_SET_CHN_DS_DISABLE://viu_lld_chn_ds_en
+			ret = viu_lld_set_ds(viu_mgr,(viu_lld_chn_ds_en *)arg,0);
 			break;
 		case VIU_CMD_SET_CHN_HSD_EN://viu_lld_chn_en_cfg
-			ret = viu_lld_set_hsd(viu_mgr,(viu_lld_chn_en_cfg *)arg);
+			ret = viu_lld_set_hsd(viu_mgr,(viu_lld_chn_en_cfg *)arg,1);
+			break;
+		case VIU_CMD_SET_CHN_HSD_DISABLE://viu_lld_chn_en_cfg
+			ret = viu_lld_set_hsd(viu_mgr,(viu_lld_chn_en_cfg *)arg,0);
 			break;
 		case VIU_CMD_SET_CHN_VDS_EN://viu_lld_chn_en_cfg
-			ret = viu_lld_set_vds(viu_mgr,(viu_lld_chn_en_cfg *)arg);
+			ret = viu_lld_set_vds(viu_mgr,(viu_lld_chn_en_cfg *)arg,1);
+			break;
+		case VIU_CMD_SET_CHN_VDS_DISABLE://viu_lld_chn_en_cfg
+			ret = viu_lld_set_vds(viu_mgr,(viu_lld_chn_en_cfg *)arg,0);
+			break;
+		case VIU_CMD_SET_PORT_DELAY://viu_lld_port_delay
+			ret = viu_lld_set_port_delay(viu_mgr,(viu_lld_port_delay *)arg);
+			break;
+		case VIU_CMD_GET_PORT_DELAY://viu_lld_port_delay
+			ret = viu_lld_get_port_delay(viu_mgr,(viu_lld_port_delay *)arg);
+			break;
+		case VIU_CMD_GET_CHN_DIG_STAT://viu_lld_chn_dig_stat
+			ret = viu_lld_get_chn_dig_stat(viu_mgr,(viu_lld_chn_dig_stat *)arg);
 			break;
 		case VIU_CMD_SET_CHN_CROP_EN://viu_lld_chn_crop_en
 			ret = viu_lld_set_crop(viu_mgr,(viu_lld_chn_crop_en *)arg);
@@ -965,11 +1042,7 @@ int viu_cmd(viu_lld_cmd_e cmd, void *arg)
 			break;
 		case VIU_CMD_ENQUEUE_BUF://viu_lld_buf_info,enqueue buf to lld;
 			//use Individual chn buf queue lock
-		    buf_info = (viu_lld_buf_info *)arg;
-			buf_queue = get_chn_bq_by_opt(buf_mgr,buf_info->chn_id,buf_info->opt);
-			//mutex_lock(&buf_queue->queue_lock);
-			ret = viu_buf_enqueue(buf_info,buf_mgr);
-			//mutex_unlock(&buf_queue->queue_lock);
+			ret = viu_buf_enqueue((viu_lld_buf_info *)arg,&viu_mgr->buf_mgr);
 			break;
 		case VIU_CMD_GET_CHN_EN://get lld chn status
 			ret = viu_lld_get_chn_en(viu_mgr,(viu_lld_chn_en_cfg *)arg);
@@ -1026,7 +1099,7 @@ int viu_cmd(viu_lld_cmd_e cmd, void *arg)
 			viu_lld_soft_reset();
 			break;
 		case VIU_CMD_DUMP_LLD_CTX:
-			viu_lld_dump_mgr();
+			viu_lld_dump_mgr(NULL);
 			break;
 		case VIU_CMD_DUMP_LLD_REG:
 			viu_lld_dump_reg();

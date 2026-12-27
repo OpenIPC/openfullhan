@@ -290,126 +290,106 @@ static void tp2828_set_case_cfg(struct viu_i2c_mgr * chip, unsigned char ch,
 	tp28xx_byte_write(chip, 0x4d, 0x0f);//pin output control
 }
 
-void tp2802_set_work_mode_1080p25(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_1080p25(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_1080p25_raster, 9);
 }
 
-void tp2802_set_work_mode_1080p30(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_1080p30(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_1080p30_raster, 9);
 }
 
-void tp2802_set_work_mode_720p25(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_720p25(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_720p25_raster, 9);
 }
 
-void tp2802_set_work_mode_720p30(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_720p30(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_720p30_raster, 9);
 }
 
-void tp2802_set_work_mode_720p50(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_720p50(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_720p50_raster, 9);
 }
 
-void tp2802_set_work_mode_720p60(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_720p60(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_720p60_raster, 9);
 }
 
-void tp2802_set_work_mode_PAL(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_PAL(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_PAL_raster, 9);
 }
 
-void tp2802_set_work_mode_NTSC(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_NTSC(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_NTSC_raster, 9);
 }
 
-void tp2802_set_work_mode_3M(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_3M(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_3M_raster, 9);
 }
 
-void tp2802_set_work_mode_5M(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_5M(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_5M_raster, 9);
 }
-void tp2802_set_work_mode_4M(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_4M(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_4M_raster, 9);
 }
-void tp2802_set_work_mode_3M20(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_3M20(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_3M20_raster, 9);
 }
-void tp2802_set_work_mode_4M12(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_4M12(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_4M12_raster, 9);
 }
-void tp2802_set_work_mode_6M10(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_6M10(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_6M10_raster, 9);
 }
-void tp2802_set_work_mode_QHDH30(struct viu_i2c_mgr * chip)
-{
-    // Start address 0x15, Size = 9B
-    tp2802_write_table(chip, 0x15, tbl_tp2802_QHDH30_raster, 9);
-}
-void tp2802_set_work_mode_QHDH25(struct viu_i2c_mgr * chip)
-{
-    // Start address 0x15, Size = 9B
-    tp2802_write_table(chip, 0x15, tbl_tp2802_QHDH25_raster, 9);
-}
-void tp2802_set_work_mode_QHD15(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_QHD15(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_QHD15_raster, 9);
 }
-void tp2802_set_work_mode_QXGAH30(struct viu_i2c_mgr * chip)
-{
-    // Start address 0x15, Size = 9B
-    tp2802_write_table(chip, 0x15, tbl_tp2802_QXGAH30_raster, 9);
-}
-void tp2802_set_work_mode_QXGAH25(struct viu_i2c_mgr * chip)
-{
-    // Start address 0x15, Size = 9B
-    tp2802_write_table(chip, 0x15, tbl_tp2802_QXGAH25_raster, 9);
-}
-void tp2802_set_work_mode_QHD30(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_QHD30(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_QHD30_raster, 9);
 }
-void tp2802_set_work_mode_QHD25(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_QHD25(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_QHD25_raster, 9);
 }
-void tp2802_set_work_mode_QXGA30(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_QXGA30(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_QXGA30_raster, 9);
 }
-void tp2802_set_work_mode_QXGA25(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_QXGA25(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_QXGA25_raster, 9);
@@ -426,15 +406,10 @@ void tp2802_set_work_mode_4M25(struct viu_i2c_mgr * chip)
     tp2802_write_table(chip, 0x15, tbl_tp2802_4M25_raster, 9);
 }
 */
-void tp2802_set_work_mode_5M20(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_5M20(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_5M20_raster, 9);
-}
-void tp2802_set_work_mode_5MH20(struct viu_i2c_mgr * chip)
-{
-    // Start address 0x15, Size = 9B
-    tp2802_write_table(chip, 0x15, tbl_tp2802_5MH20_raster, 9);
 }
 /*
 void tp2802_set_work_mode_4MH30(struct viu_i2c_mgr * chip)
@@ -448,46 +423,15 @@ void tp2802_set_work_mode_4MH25(struct viu_i2c_mgr * chip)
     tp2802_write_table(chip, 0x15, tbl_tp2802_4MH25_raster, 9);
 }
 */
-void tp2802_set_work_mode_8M15(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_8M15(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_8M15_raster, 9);
 }
-void tp2802_set_work_mode_8MH15(struct viu_i2c_mgr * chip)
-{
-    // Start address 0x15, Size = 9B
-    tp2802_write_table(chip, 0x15, tbl_tp2802_8MH15_raster, 9);
-}
-void tp2802_set_work_mode_8M12(struct viu_i2c_mgr * chip)
+static void tp2802_set_work_mode_8M12(struct viu_i2c_mgr * chip)
 {
     // Start address 0x15, Size = 9B
     tp2802_write_table(chip, 0x15, tbl_tp2802_8M12_raster, 9);
-}
-void tp2802_set_work_mode_8MH12(struct viu_i2c_mgr * chip)
-{
-    // Start address 0x15, Size = 9B
-    tp2802_write_table(chip, 0x15, tbl_tp2802_8MH12_raster, 9);
-}
-void TP2826_RX_init(struct viu_i2c_mgr * chip)
-{
-	d_inf(D_INF_INFO,"TP2826_RX_init in.\n");
-
-        tp28xx_byte_write(chip, 0xc9, 0x00);
-        tp28xx_byte_write(chip, 0xca, 0x00);
-        tp28xx_byte_write(chip, 0xcb, 0x06);
-        tp28xx_byte_write(chip, 0xcc, 0x07);
-        tp28xx_byte_write(chip, 0xcd, 0x08);
-        tp28xx_byte_write(chip, 0xce, 0x09); //line6,7,8,9
-        tp28xx_byte_write(chip, 0xcf, 0x03);
-        tp28xx_byte_write(chip, 0xd0, 0x48);
-        tp28xx_byte_write(chip, 0xd1, 0x34); //39 clock per bit 0.526us
-        tp28xx_byte_write(chip, 0xd2, 0x60);
-        tp28xx_byte_write(chip, 0xd3, 0x10);
-        tp28xx_byte_write(chip, 0xd4, 0x04); //
-        tp28xx_byte_write(chip, 0xd5, 0xf0);
-        tp28xx_byte_write(chip, 0xd6, 0xd8);
-        tp28xx_byte_write(chip, 0xd7, 0x17); //24bit
-
 }
 
 static void TP2829_RX_init(struct viu_i2c_mgr * chip, unsigned char mod)
@@ -556,7 +500,7 @@ static void TP2829_RX_init(struct viu_i2c_mgr * chip, unsigned char mod)
 		tp28xx_byte_write(chip, 0xc8, 0x21);
 }
 
-void TP2829_PLL_Reset( struct viu_i2c_mgr * chip)
+static void TP2829_PLL_Reset( struct viu_i2c_mgr * chip)
 {
     tp28xx_byte_write(chip, 0x40, 0x04);
     tp28xx_byte_write(chip, 0x3b, 0x20);
@@ -579,123 +523,6 @@ void TP2829_PLL_Reset( struct viu_i2c_mgr * chip)
     tp28xx_byte_write(chip, 0x45, 0x09);
 }
 
-void TP2829_output(struct viu_i2c_mgr * chip)
-{
-    unsigned int tmp;
-
-    tp28xx_byte_write(chip, 0xF5, 0x00);
-    tp28xx_byte_write(chip, 0xF1, 0x00);
-    tp28xx_byte_write(chip, 0x4D, 0x0f);
-    tp28xx_byte_write(chip, 0x4E, 0x0f);
-    tp28xx_byte_write(chip, 0x4f, 0x03);
-
-    if( SDR_1CH == output )
-    {
-        tp28xx_byte_write(chip, 0xFA, 0x88);
-        tp28xx_byte_write(chip, 0xFB, 0x88);
-        tp28xx_byte_write(chip, 0xF4, 0x80); //output clock 148.5M
-        tp28xx_byte_write(chip, 0xF6, 0x00);
-        tp28xx_byte_write(chip, 0xF7, 0x11);
-        tp28xx_byte_write(chip, 0xF8, 0x22);
-        tp28xx_byte_write(chip, 0xF9, 0x33);
-        tp28xx_byte_write(chip, 0x50, 0x00); //
-        tp28xx_byte_write(chip, 0x51, 0x00); //
-        tp28xx_byte_write(chip, 0x52, 0x00); //
-        tp28xx_byte_write(chip, 0x53, 0x00); //
-        tp28xx_byte_write(chip, 0xF3, 0x77);
-        tp28xx_byte_write(chip, 0xF2, 0x77);
-        if(TP2802_720P25V2 == fpsmode || TP2802_720P30V2 == fpsmode || TP2802_PAL == fpsmode || TP2802_NTSC == fpsmode )
-        {
-            tmp = tp28xx_byte_read(chip, 0xFA);
-            tmp &= 0x88;
-            tmp |= 0x11;
-            tp28xx_byte_write(chip, 0xFA, tmp);
-            tmp = tp28xx_byte_read(chip, 0xFB);
-            tmp &= 0x88;
-            tmp |= 0x11;
-            tp28xx_byte_write(chip, 0xFB, tmp);
-        }
-        else if(FLAG_HALF_MODE == (fpsmode & FLAG_HALF_MODE) )
-        {
-            tmp = tp28xx_byte_read(chip, 0xFA);
-            tmp &= 0x88;
-            tmp |= 0x43;
-            tp28xx_byte_write(chip, 0xFA, tmp);
-            tmp = tp28xx_byte_read(chip, 0xFB);
-            tmp &= 0x88;
-            tmp |= 0x65;
-            tp28xx_byte_write(chip, 0xFB, tmp);
-        }
-    }
-    else if(SDR_2CH == output)
-    {
-        tp28xx_byte_write(chip, 0xFA, 0x88);
-        tp28xx_byte_write(chip, 0xFB, 0x88);
-        tp28xx_byte_write(chip, 0xF4, 0x80); //output clock 148.5M
-        tp28xx_byte_write(chip, 0xF6, 0x10);
-        tp28xx_byte_write(chip, 0xF7, 0x23);
-        tp28xx_byte_write(chip, 0xF8, 0x10);
-        tp28xx_byte_write(chip, 0xF9, 0x23);
-        tp28xx_byte_write(chip, 0x50, 0x00); //
-        tp28xx_byte_write(chip, 0x51, 0x00); //
-        tp28xx_byte_write(chip, 0x52, 0x00); //
-        tp28xx_byte_write(chip, 0x53, 0x00); //
-        tp28xx_byte_write(chip, 0xF3, 0x77);
-        tp28xx_byte_write(chip, 0xF2, 0x77);
-    }
-    else if(DDR_2CH == output)
-    {
-        tp28xx_byte_write(chip, 0xFA, 0x88);
-        tp28xx_byte_write(chip, 0xFB, 0x88);
-        //tp28xx_byte_write(chip, 0x45, 0x54); //PLL 297M
-        tp28xx_byte_write(chip, 0xF4, 0xa0); //output clock 148.5M
-        tp28xx_byte_write(chip, 0xF6, 0x10); //
-        tp28xx_byte_write(chip, 0xF7, 0x23); //
-        tp28xx_byte_write(chip, 0xF8, 0x10); //
-        tp28xx_byte_write(chip, 0xF9, 0x23); //
-        tp28xx_byte_write(chip, 0x50, 0x00); //
-        tp28xx_byte_write(chip, 0x51, 0x00); //
-        tp28xx_byte_write(chip, 0x52, 0x00); //
-        tp28xx_byte_write(chip, 0x53, 0x00); //
-        tp28xx_byte_write(chip, 0xF3, 0x77);
-        tp28xx_byte_write(chip, 0xF2, 0x77);
-
-    }
-    else if(DDR_4CH == output)
-    {
-        tp28xx_byte_write(chip, 0xFA, 0x88);
-        tp28xx_byte_write(chip, 0xFB, 0x88);
-        //tp28xx_byte_write(chip, 0x45, 0x54); //PLL 297M
-        tp28xx_byte_write(chip, 0xF4, 0xa0); //output clock 148.5M
-        tp28xx_byte_write(chip, 0xF6, 0x10); //
-        tp28xx_byte_write(chip, 0xF7, 0x10); //
-        tp28xx_byte_write(chip, 0xF8, 0x10); //
-        tp28xx_byte_write(chip, 0xF9, 0x10); //
-        tp28xx_byte_write(chip, 0x50, 0xB2); //
-        tp28xx_byte_write(chip, 0x51, 0xB2); //
-        tp28xx_byte_write(chip, 0x52, 0xB2); //
-        tp28xx_byte_write(chip, 0x53, 0xB2); //
-        tp28xx_byte_write(chip, 0xF3, 0x77);
-        tp28xx_byte_write(chip, 0xF2, 0x77);
-    }
-    else if( DDR_1CH == output )
-    {
-        tp28xx_byte_write(chip, 0xFA, 0x88);
-        tp28xx_byte_write(chip, 0xFB, 0x88);
-        //tp28xx_byte_write(chip, 0x45, 0x54); //PLL 297M
-        tp28xx_byte_write(chip, 0xF4, 0xa0); //output clock 148.5M
-        tp28xx_byte_write(chip, 0xF6, 0x04);
-        tp28xx_byte_write(chip, 0xF7, 0x15);
-        tp28xx_byte_write(chip, 0xF8, 0x26);
-        tp28xx_byte_write(chip, 0xF9, 0x37);
-        tp28xx_byte_write(chip, 0x50, 0x00); //
-        tp28xx_byte_write(chip, 0x51, 0x00); //
-        tp28xx_byte_write(chip, 0x52, 0x00); //
-        tp28xx_byte_write(chip, 0x53, 0x00); //
-        tp28xx_byte_write(chip, 0xF3, 0x77);
-        tp28xx_byte_write(chip, 0xF2, 0x77);
-    }
-}
 static void TP2828_output(struct viu_i2c_mgr * chip)
 {
     unsigned int tmp;
@@ -3033,7 +2860,7 @@ static void tp2802_comm_init( struct viu_i2c_mgr * chip)
 		TP28xx_ChannelID(chip);
 	}
 }
-void dump_tp_reg_bychn(struct viu_i2c_mgr * chip,unsigned char ch)
+static void dump_tp_reg_bychn(struct viu_i2c_mgr * chip,unsigned char ch)
 {
 	unsigned char tmp=0;
 	int i=0;
@@ -3069,7 +2896,7 @@ void dump_tp_reg_bychn(struct viu_i2c_mgr * chip,unsigned char ch)
 	}
 	d_inf(D_INF_INFO,"%s",output);
 }
-void dump_tp_reg(struct viu_i2c_mgr * chip)
+static void dump_tp_reg(struct viu_i2c_mgr * chip)
 {
 	dump_tp_reg_bychn(chip, CH_1);
 
@@ -3082,56 +2909,6 @@ void dump_tp_reg(struct viu_i2c_mgr * chip)
 
 #define NTSC		0x00
 #define PAL			0x01
-char tp2828_init_open_multi_input(int port_id,viu_lld_sensor_info sensor_info[VIU_CHN_MAX])
-{
-	int i=0;
-	int fps_mode = sensor_info[port_id*4].sensor_fps;
-	int sensor_w = sensor_info[port_id*4].sensor_size.w;
-
-	for(i=port_id*4;i<port_id*4+4;i++){
-		if((fps_mode!=sensor_info[i].sensor_fps)||(sensor_w!=sensor_info[i].sensor_size.w))
-			return 1;
-	}
-	return 0;
-}
-void tp2828_init_multi_input(int port_id,viu_lld_sensor_info sensor_info[VIU_CHN_MAX])
-{
-	int i=0;
-	int j=0;
-	int fps_mode = sensor_info[port_id*4].sensor_fps;
-	int sensor_w = sensor_info[port_id*4].sensor_size.w;
-	if(tp2828_init_open_multi_input(port_id,sensor_info)){
-		multi_4mux_ch_info.multi_en = 1;
-		for(i=0,j=port_id*4;i<4;i++,j++){
-			multi_4mux_ch_info.chn_half_mode[i]=sensor_info[j].half_mode_en;
-			sensor_w = sensor_info[j].sensor_size.w;
-			fps_mode = sensor_info[j].sensor_fps;
-			if(sensor_w<1280)
-			{
-				if(fps_mode == NTSC)
-					multi_4mux_ch_info.chn_input_type[i] = TP2802_NTSC;
-				else
-					multi_4mux_ch_info.chn_input_type[i] = TP2802_PAL;
-			}
-			else if(sensor_w>=1280 && sensor_w<1920){
-				if(fps_mode == NTSC)
-					multi_4mux_ch_info.chn_input_type[i] = TP2802_720P30;
-				else
-					multi_4mux_ch_info.chn_input_type[i] = TP2802_720P25;
-			}
-			else if(sensor_w>=1920){
-				if(fps_mode == NTSC)
-					multi_4mux_ch_info.chn_input_type[i] = TP2802_1080P30;
-				else
-					multi_4mux_ch_info.chn_input_type[i] = TP2802_1080P25;
-			}else{
-				d_inf(D_INF_ERR,"multi err\n");
-			}
-			d_inf(D_INF_INFO,"multiinput:ch%d,type:%d,half_mode:%d\n",i,multi_4mux_ch_info.chn_input_type[i],
-					multi_4mux_ch_info.chn_half_mode[i]);
-		}
-	}
-}
 int tp2828_module_init(int mux_num,int fps_mode,int port_id,int is_dll_mode,viu_lld_sensor_info sensor_info[VIU_CHN_MAX])
 {
 	unsigned char val;
@@ -3429,162 +3206,4 @@ int tp28xx_audio_init(void)
 	return 0;
 }
 EXPORT_SYMBOL(tp28xx_audio_init);
-
-int tp28xx_tmp_test(int caseid)
-{
-	struct viu_i2c_mgr *viu_mgr;
-	int fps=TP2802_1080P25;
-	d_inf(D_INF_INFO,"tp28xx_tmp_test:%d\n",caseid);
-    viu_mgr = viu_i2c_client_init_tp(0);
-	tp2802_set_reg_page(viu_mgr, CH_ALL);
-	if(caseid == 0){
-		fps=TP2802_1080P25;
-		tp2802_set_work_mode_1080p25(viu_mgr);
-	}else{
-		fps=TP2802_1080P30;
-		tp2802_set_work_mode_1080p30(viu_mgr);
-	}
-	//tp28xx_byte_write(viu_mgr,0x40,0x0);
-	tp28xx_byte_write(viu_mgr,0xa7,0x1);
-	tp28xx_byte_write(viu_mgr,0xa7,0x0);
-	tp28xx_byte_write(viu_mgr,0x7,0xc0);
-	tp28xx_byte_write(viu_mgr,0x6,0x32);
-	tp28xx_byte_write(viu_mgr,0x3a,0x22);
-	tp28xx_byte_write(viu_mgr,0x14,0x2);
-
-
-	tp28xx_byte_write(viu_mgr,0x27,0x2d);
-	tp28xx_byte_write(viu_mgr,0x36,0x66);
-	tp28xx_byte_write(viu_mgr,0x38,0x0);
-	tp28xx_byte_write(viu_mgr,0x80,0x52);
-	tp28xx_byte_write(viu_mgr,0x81,0x10);
-	tp28xx_byte_write(viu_mgr,0x82,0x18);
-	tp28xx_byte_write(viu_mgr,0x83,0x4a);
-	tp28xx_byte_write(viu_mgr,0x84,0x14);
-	tp28xx_byte_write(viu_mgr,0x88,0x58);
-	tp28xx_byte_write(viu_mgr,0x7,0xc0);
-	tp28xx_byte_write(viu_mgr,0x14,0x2);
-	tp28xx_byte_write(viu_mgr,0x2,0xc8);
-	tp28xx_byte_write(viu_mgr,0xc,0x3);
-	tp28xx_byte_write(viu_mgr,0xd,0x50);
-	tp28xx_byte_write(viu_mgr,0x2b,0x60);
-	tp28xx_byte_write(viu_mgr,0x35,0x45);
-	tp28xx_byte_write(viu_mgr,0x39,0xc);
-	tp28xx_byte_write(viu_mgr,0xf5,0xf0);
-	tp28xx_byte_write(viu_mgr,0x47,0x0);
-	tp28xx_byte_write(viu_mgr,0x46,0x0);
-
-	//tp28xx_byte_write(viu_mgr,0x40,0x0);
-	tp28xx_byte_write(viu_mgr,0x80,0x0);
-	tp28xx_byte_write(viu_mgr,0x81,0x0);
-	tp28xx_byte_write(viu_mgr,0x82,0x0);
-	tp28xx_byte_write(viu_mgr,0x83,0x0);
-	tp28xx_byte_write(viu_mgr,0x84,0x0);
-	tp28xx_byte_write(viu_mgr,0x85,0x0);
-	tp28xx_byte_write(viu_mgr,0x86,0x0);
-	tp28xx_byte_write(viu_mgr,0x87,0x0);
-	tp28xx_byte_write(viu_mgr,0x88,0x0);
-	//tp28xx_byte_write(viu_mgr,0x40,0x0);
-	tp28xx_byte_write(viu_mgr,0x6f,0x0);
-	tp28xx_byte_write(viu_mgr,0xa7,0x3);
-	tp28xx_byte_write(viu_mgr,0xa8,0x0);
-	tp28xx_byte_write(viu_mgr,0xc9,0x0);
-	tp28xx_byte_write(viu_mgr,0xca,0x0);
-	tp28xx_byte_write(viu_mgr,0xcb,0x7);
-	tp28xx_byte_write(viu_mgr,0xcc,0x8);
-	tp28xx_byte_write(viu_mgr,0xcd,0x0);
-	tp28xx_byte_write(viu_mgr,0xce,0x0);
-	tp28xx_byte_write(viu_mgr,0xcf,0x4);
-	tp28xx_byte_write(viu_mgr,0xd0,0x0);
-	tp28xx_byte_write(viu_mgr,0xd1,0x0);
-	tp28xx_byte_write(viu_mgr,0xd2,0x60);
-	tp28xx_byte_write(viu_mgr,0xd3,0x10);
-	tp28xx_byte_write(viu_mgr,0xd4,0x6);
-	tp28xx_byte_write(viu_mgr,0xd5,0xbe);
-	tp28xx_byte_write(viu_mgr,0xd6,0x39);
-	tp28xx_byte_write(viu_mgr,0xd7,0x27);
-	//tp28xx_byte_write(viu_mgr,0x40,0x0);
-	tp28xx_byte_write(viu_mgr,0xa7,0x3);
-	tp28xx_byte_write(viu_mgr,0xa7,0x3);
-
-	//tp28xx_byte_write(viu_mgr,0x40,0x0);
-	tp28xx_byte_write(viu_mgr,0xa7,0x3);
-	tp28xx_byte_write(viu_mgr,0xa7,0x3);
-
-	tp28xx_byte_write(viu_mgr,0x10,0x0);
-	tp28xx_byte_write(viu_mgr,0x11,0x40);
-	tp28xx_byte_write(viu_mgr,0x12,0x40);
-	tp28xx_byte_write(viu_mgr,0x13,0x0);
-	tp28xx_byte_write(viu_mgr,0x14,0x2);
-	//tp2802_set_video_mode(viu_mgr, fps, CH_ALL, stdard);
-	return 0;
-}
-
-int tp28xx_tmp_test_2(int caseid)
-{
-	struct viu_i2c_mgr *viu_mgr;
-	d_inf(D_INF_INFO,"tp28xx_tmp_test_2:%d\n",caseid);
-    viu_mgr = viu_i2c_client_init_tp(0);
-	if(caseid == 0){
-		int fps=TP2802_1080P25;
-		tp2802_set_reg_page(viu_mgr, CH_ALL);
-		fps=TP2802_1080P25;
-		tp2802_set_work_mode_1080p25(viu_mgr);
-		tp28xx_byte_write(viu_mgr,0x40,0x0);
-		tp28xx_byte_write(viu_mgr,0x20,0x30);
-		tp28xx_byte_write(viu_mgr,0x21,0x84);
-		tp28xx_byte_write(viu_mgr,0x22,0x36);
-		tp28xx_byte_write(viu_mgr,0x23,0x3c);
-		tp28xx_byte_write(viu_mgr,0x25,0xff);
-		tp28xx_byte_write(viu_mgr,0x27,0x2d);
-		tp28xx_byte_write(viu_mgr,0x26,0x5);
-		tp28xx_byte_write(viu_mgr,0x28,0x0);
-		tp28xx_byte_write(viu_mgr,0x2a,0x30);
-		tp28xx_byte_write(viu_mgr,0x2c,0xa);
-		tp28xx_byte_write(viu_mgr,0x2d,0x30);
-		tp28xx_byte_write(viu_mgr,0x2e,0x70);
-		tp28xx_byte_write(viu_mgr,0x30,0x48);
-		tp28xx_byte_write(viu_mgr,0x31,0xbb);
-		tp28xx_byte_write(viu_mgr,0x32,0x2e);
-		tp28xx_byte_write(viu_mgr,0x33,0x90);
-		tp28xx_byte_write(viu_mgr,0x35,0x5);
-		tp28xx_byte_write(viu_mgr,0x36,0xdc);
-		tp28xx_byte_write(viu_mgr,0x3e,0x0);
-		tp28xx_byte_write(viu_mgr,0x2,0xc8);
-		tp28xx_byte_write(viu_mgr,0x15,0x3);
-		tp28xx_byte_write(viu_mgr,0x16,0xd2);
-		tp28xx_byte_write(viu_mgr,0x17,0x80);
-		tp28xx_byte_write(viu_mgr,0x18,0x29);
-		tp28xx_byte_write(viu_mgr,0x19,0x38);
-		tp28xx_byte_write(viu_mgr,0x1a,0x47);
-		tp28xx_byte_write(viu_mgr,0x1c,0xa);
-		tp28xx_byte_write(viu_mgr,0x27,0x2d);
-		tp28xx_byte_write(viu_mgr,0x36,0x66);
-		tp28xx_byte_write(viu_mgr,0x38,0x0);
-		tp28xx_byte_write(viu_mgr,0x1d,0x50);
-		tp28xx_byte_write(viu_mgr,0x80,0x52);
-		tp28xx_byte_write(viu_mgr,0x81,0x10);
-		tp28xx_byte_write(viu_mgr,0x82,0x18);
-		tp28xx_byte_write(viu_mgr,0x83,0x4a);
-		tp28xx_byte_write(viu_mgr,0x84,0x14);
-		tp28xx_byte_write(viu_mgr,0x88,0x58);
-	}else
-	{
-		tp28xx_byte_write(viu_mgr,0x35,0x45);
-	}
-	return 0;
-}
-int tp28xx_tmp_test_3(int caseid)
-{
-	struct viu_i2c_mgr *viu_mgr;
-	pr_info("tp28xx_tmp_test_3:%d\n",caseid);
-    viu_mgr = viu_i2c_client_init_tp(0);
-	if(caseid == 0){
-		tp28xx_byte_write(viu_mgr,0x40,0x0);
-		tp28xx_byte_write(viu_mgr,0x35,0x5);
-		tp28xx_byte_write(viu_mgr,0x1a,0x47);
-	}else{
-		tp28xx_byte_write(viu_mgr,0x35,0x45);
-	}
-	return 0;
-}
+

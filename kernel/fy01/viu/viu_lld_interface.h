@@ -1,3 +1,5 @@
+#ifndef __VIU_LLD_INTERFACE_H__
+#define __VIU_LLD_INTERFACE_H__
 #include <linux/types.h>
 
 //////just for lld test start////////
@@ -203,6 +205,7 @@ typedef struct
 {
 	viu_lld_opt_e opt;
 	uint32_t en_bitmap;//means opt bit(n) channel,max can set 8 channel cfg together
+	uint32_t append_value;//VIU_CMD_SET_CHN_HSD_EN: the ratio, 2 or 4
 }viu_lld_chn_en_cfg;
 
 typedef struct
@@ -287,6 +290,28 @@ typedef struct
 	viu_lld_sensor_info sensor[VIU_CHN_MAX];//sensor[x]:sensorx info
 }viu_lld_sensor_get_info;
 
+typedef struct
+{
+	viu_lld_portid_e port_id;
+	uint32_t delay;
+}viu_lld_port_delay;
+
+typedef struct
+{
+	uint32_t lineovf_cnt;
+	uint32_t fieldovf_cnt;
+	uint32_t lostint_cnt;
+	uint32_t lostsync_cnt;
+	uint32_t overflow_cnt;//of the whole device
+}viu_lld_dig_stat;
+
+typedef struct
+{
+	viu_lld_opt_e opt;
+	uint32_t bitmap;
+	viu_lld_dig_stat stat[VIU_CHN_MAX];
+}viu_lld_chn_dig_stat;
+
 typedef enum  {
 	VIUCHN_OK	= 0,
 	VIUCHN_INT_LOSE = 0x1,
@@ -343,6 +368,12 @@ typedef enum {
 	VIU_CMD_SET_CHN_DIS_IRQ,//viu_lld_stream_info
 	VIU_CMD_SET_CHN_EN_IRQ,//viu_lld_stream_info
 	VIU_CMD_GET_CHN_DIAGNOSE,//viu_lld_chn_get_info
+	VIU_CMD_SET_CHN_DS_DISABLE,//viu_lld_chn_ds_en
+	VIU_CMD_SET_CHN_HSD_DISABLE,//viu_lld_chn_en_cfg
+	VIU_CMD_SET_CHN_VDS_DISABLE,//viu_lld_chn_en_cfg
+	VIU_CMD_SET_PORT_DELAY,//viu_lld_port_delay
+	VIU_CMD_GET_PORT_DELAY,//viu_lld_port_delay
+	VIU_CMD_GET_CHN_DIG_STAT,//viu_lld_chn_dig_stat
 } viu_lld_cmd_e;
 
 int viu_init(void);//used for clk and power control,struct init.
@@ -350,3 +381,4 @@ int viu_cmd(viu_lld_cmd_e cmd, void *arg);
 int viu_deinit(void);
 void viu_sample(uint32_t test_flag);
 
+#endif

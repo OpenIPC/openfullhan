@@ -210,7 +210,7 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `mc-vppu` | picture scaler | probes, loads and unloads |
 | `jpeg` | JPEG encoder and decoder (`/dev/jpeg`) | `libmpi` encodes and decodes: the same files and pictures as with Molchip's `jpeg.ko`, and the same results over 3500 random calls. When the stream buffer wraps, Molchip's can overwrite a file the user still holds; this one does not |
 | `vdu` | Wave5 video decoder (`/dev/vdu`) | `libmpi` decodes H.264 and H.265, one to four channels: the same frames as with Molchip's `vdu.ko`, bit for bit those of a software decoder; streams with B-frames lose some frames with both |
-| `mc-viu` | video input | probes, loads and unloads |
+| `viu` | video input (`/dev/vi`) | same results as Molchip's `viu.ko` through `libmpi` and over 2378 random calls, except where Molchip's has bugs or this one checks more. qemu-bench has no video input: a test module wrote the frames and raised the interrupts, so no real picture has gone through it |
 | `tp28xx-ad` | TP28xx analogue front end | loads and unloads |
 
 All of this was in qemu-bench's `fy01` machine only, not on hardware.
@@ -222,8 +222,11 @@ All of this was in qemu-bench's `fy01` machine only, not on hardware.
 The goal is Molchip's MPP interface, so that `libmpi` runs unchanged. `fybase`
 and `sys` are new code with the same interface as Molchip's, which came without
 source. `libmpi` decodes video with `mmz`, `fy_media`, `fybase`, `sys` and
-`vdu`, and does JPEG with `jpeg`. The rest of it does not run yet: the MPP side of the other drivers above,
-`media_process`, the `veu` encoder and others are still to be written.
+`vdu`, does JPEG with `jpeg`, and sets up and reads video input with `viu`.
+`tp28xx-ad` has none of the interface of Molchip's `tp2830.ko`, which finds the
+format of the cameras. The rest of it does not run yet: the MPP side of the
+other drivers above, `media_process`, the `veu` encoder and others are still to
+be written.
 
 ```sh
 make -C <linux 7.3 build> M=$PWD/kernel/fy01 ARCH=arm CROSS_COMPILE=arm-linux- modules

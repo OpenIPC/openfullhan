@@ -150,7 +150,7 @@ void viu_ch_pkg_mode_en(void)
 	viu_reg_write(dts_info->viu_lite_base+VIU_PKG_CMD,0x1);
 }
 
-void _viu_pkg_mode_set(uint8_t enable,uint8_t opt)
+static void _viu_pkg_mode_set(uint8_t enable,uint8_t opt)
 {
 	uint32_t addr = VIU_PKG_CMD;
 	viu_pkg_cmd pkg_cmd;
@@ -192,31 +192,25 @@ void viu_irq_reg_set(viu_int_info intinfo,uint8_t opt)
 	return;
 }
 
-void _viu_clk_reg_set(uint32_t       clk_enable,uint8_t opt)
+static void _viu_clk_reg_set(uint32_t       clk_enable,uint8_t opt)
 {
 	uint32_t addr = VIU_CLK_ENABLE;
 	viu_write(addr,clk_enable,opt);
 }
 
-void _viu_ch_disable_set(uint8_t opt)
+static void _viu_ch_disable_set(uint8_t opt)
 {
 	uint32_t addr = VIU_CH_ENABLE;
 	viu_write(addr,0,opt);
 }
 
-void _viu_ch_enable_set(uint32_t        ch_enable,uint8_t opt)
+static void _viu_ch_enable_set(uint32_t        ch_enable,uint8_t opt)
 {
 	uint32_t addr = VIU_CH_ENABLE;
 	viu_write(addr,ch_enable,opt);
 }
 
-void _viu_dmu_priopity_set(uint32_t dmu_priority,uint8_t opt)
-{
-	uint32_t addr = VIU_DMU_PRIORITY;
-	viu_write(addr,dmu_priority,opt);
-}
-
-void _viu_user_set(viu_testmode_info * viu_testmode,uint8_t opt)
+static void _viu_user_set(viu_testmode_info * viu_testmode,uint8_t opt)
 {
 	uint32_t addr = VIU_USER0;
 	viu_user0 user0;
@@ -239,7 +233,7 @@ void _viu_user_set(viu_testmode_info * viu_testmode,uint8_t opt)
 	viu_write(addr,user2.dw,opt);
 }
 
-void _viu_port_cap_set(int port_id,viu_portcap_info* info,uint8_t opt)
+static void _viu_port_cap_set(int port_id,viu_portcap_info* info,uint8_t opt)
 {
 	uint32_t addr = VIU_PORT0_CAP;
 	viu_port_cap port_cap;
@@ -263,7 +257,7 @@ void _viu_port_cap_set(int port_id,viu_portcap_info* info,uint8_t opt)
 	viu_write(addr,port_cap.dw,opt);
 }
 
-void _viu_dll_set(int id,viu_dll_info *port_dll,uint8_t opt)
+static void _viu_dll_set(int id,viu_dll_info *port_dll,uint8_t opt)
 {
 	uint32_t addr = 0;
 	viu_dll_in_ctrl dll_ctrl;
@@ -296,7 +290,7 @@ void _viu_dll_set(int id,viu_dll_info *port_dll,uint8_t opt)
 	}
 }
 
-void _viu_port_cfg_set(viu_portcfg_info *port0,viu_portcfg_info *port1,uint8_t opt)
+static void _viu_port_cfg_set(viu_portcfg_info *port0,viu_portcfg_info *port1,uint8_t opt)
 {
 	uint32_t addr = VIU_PORT_CFG;
 	viu_port_cfg cfg;
@@ -369,7 +363,7 @@ void viu_ch_addr_cfg_nolog(int ch_id,viu_ch_info *ch_info,uint8_t opt,viu_chn_sh
 	}
 }
 
-void _viu_ch_framectl_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
+static void _viu_ch_framectl_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 {
 	uint32_t addr = 0;
 	viu_ch_frame_ctrl frame_ctl;
@@ -391,7 +385,7 @@ void _viu_ch_framectl_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 	addr = VIU_RCV_MASK1_CH(ch_id);
 	viu_write(addr,ch_info->ch_rcv_mask1,opt);
 }
-void _viu_ch_crop_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
+static void _viu_ch_crop_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 {
 	uint32_t addr = 0;
 	viu_ch_crop_x crop_x;
@@ -416,7 +410,7 @@ void _viu_ch_crop_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 	viu_write(addr,crop_h.dw,opt);
 }
 
-void _viu_ch_sc_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
+static void _viu_ch_sc_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 {
 	uint32_t addr = 0;
 	viu_ch_scl_size scl_size;
@@ -433,7 +427,7 @@ void _viu_ch_sc_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 	viu_write(addr,scl_size.dw,opt);
 }
 
-void _viu_ch_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
+static void _viu_ch_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 {
 	uint32_t addr = 0;
 	viu_ch_mode_cfg mode;
@@ -581,7 +575,7 @@ void _viu_ch_block_cfg(int ch_id,viu_ch_info	*ch_info,uint8_t opt)
 	viu_write(addr,color.dw,opt);
 }
 
-void _viu_enc_cfg(viu_enc_info	*viu_enc,uint8_t opt)
+static void _viu_enc_cfg(viu_enc_info	*viu_enc,uint8_t opt)
 {
 	uint32_t addr = 0;
 	viu_ec_1d_gld gld;
@@ -653,7 +647,7 @@ void viu_mirr_enc_bypass_cfg(viu_cfg_info *info,uint8_t opt)
 	viu_write(addr,value,opt);
 }
 
-void _viu_stride_cfg(int ch_id,viu_ch_info *ch_info,uint8_t opt)
+static void _viu_stride_cfg(int ch_id,viu_ch_info *ch_info,uint8_t opt)
 {
 	uint32_t addr = 0;
 	viu_ec_stride stride;
@@ -682,7 +676,7 @@ void viu_disable_all_reg(uint8_t opt)
 	}
 }
 
-void viu_ch_disable(int ch_id,uint8_t opt)
+static void viu_ch_disable(int ch_id,uint8_t opt)
 {
 	struct viu_dts_info *dts_info = get_dts_info();
 	if(opt == VIU_LLD_OPT_MASTER){
@@ -696,7 +690,6 @@ void viu_ch_disable(int ch_id,uint8_t opt)
 
 int viu_set_stream_port(viu_cfg_info * cfg_info,uint8_t opt,uint8_t port_id,uint8_t on)
 {
-	int i=0;
 	uint32_t offset_addr = VIU_PORT0_CAP;
 	struct viu_dts_info *dts_info = get_dts_info();
 	uint32_t base_addr = dts_info->viu_base;
@@ -705,11 +698,11 @@ int viu_set_stream_port(viu_cfg_info * cfg_info,uint8_t opt,uint8_t port_id,uint
 	if(port_id == VIU_LLD_PORT1)
 		offset_addr = VIU_PORT1_CAP;
 	if(on){
-		cfg_info->port_info[i].port_cap.capen = 1;
+		cfg_info->port_info[port_id].port_cap.capen = 1;
 		viu_reg_set_bit(base_addr+offset_addr,BIT(0));
 	}
 	else{
-		cfg_info->port_info[i].port_cap.capen = 0;
+		cfg_info->port_info[port_id].port_cap.capen = 0;
 		viu_reg_clear_bit(base_addr+offset_addr,BIT(0));
 	}
 
@@ -817,7 +810,7 @@ void viu_set_glb_cfg_to_reg(viu_cfg_info *info,uint8_t opt)
 	return;
 }
 
-int viu_port_dll_proc(uint8_t port_id)
+static int viu_port_dll_proc(uint8_t port_id,uint32_t delay)
 {
 	struct viu_dts_info *dts_info = get_dts_info();
 	uint32_t base_addr = dts_info->viu_base;
@@ -835,7 +828,7 @@ int viu_port_dll_proc(uint8_t port_id)
 		offset_dll_info = VIU_DLL1_IN_INFO;
 		offset_dll_status = VIU_DLL1_OUT_STATUS;
 	}
-	d_inf(D_INF_INFO,"viu_port_dll_proc:port%d\n",port_id);
+	d_inf(D_INF_INFO,"viu_port_dll_proc:port%d,delay:%d\n",port_id,delay);
 	//dll cfg step
 	//1 dataclkgate=0，dllbypass=0：VIU reg PORT0_CAP (0x58) bit24-->0, bit16-->0
 	viu_reg_clear_bit(base_addr+offset_port_cap,BIT(24)+BIT(16));//port0 cap
@@ -851,7 +844,7 @@ int viu_port_dll_proc(uint8_t port_id)
 	viu_reg_set_bit(base_addr+offset_port_cap,BIT(12)+BIT(4));//port0 cap
 	
 	//5,set data clk delay:REG[0x78]=0x30. Note:not stable region:[65-108],[197-240]
-	viu_reg_write(base_addr+offset_dll_info, 26);//dll0 in ctrl
+	viu_reg_write(base_addr+offset_dll_info, 42);//dll0 in ctrl
 
 	//6 VIU reg dll0_in_ctrl 0x68, cfg to 0x5204
 	viu_reg_write(base_addr+offset_dll_ctl, 0x5204);//dll0 in ctrl
@@ -886,7 +879,7 @@ void viu_set_port_cfg_to_reg(viu_cfg_info *info,uint8_t opt,uint8_t port_id)
 	_viu_port_cfg_set(&info->port_info[0].port_cfg,&info->port_info[1].port_cfg,opt);
 	
 	if(!viu_testmode_is_en(info) && opt == VIU_LLD_OPT_MASTER && info->port_info[port_id].port_cap.edgemode == CLK_EDGE_DOUBLE){
-		viu_port_dll_proc(port_id);
+		viu_port_dll_proc(port_id,info->port_info[port_id].port_dll.data_clk_delay);
 	}
 }
 

@@ -56,7 +56,7 @@ viu_ch_info viu_master_def_ch0 = {
 	.ch_crop_w=SENSOR_W,
 	.ch_crop_h=SENSOR_H,
 	.ch_scl_num=2,//2:2x,4:4x
-	.ch_scl_mode=T_SC_4TAP_MODE,
+	.ch_scl_mode=T_SC_2TAP_MODE,
 	.ch_block_info_ori[0]={
 		.b_startx = 100,
 		.b_starty = 8,
@@ -119,7 +119,7 @@ viu_port_info viu_master_def_port = {
 		.dll_rst_n=0,
 		.resync_dll=0,
 		.lp_ls_phy_en_n=1,
-		.data_clk_delay=0x40,
+		.data_clk_delay=0x1a,
 	}
 };
 

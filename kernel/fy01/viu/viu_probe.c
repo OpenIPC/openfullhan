@@ -14,45 +14,41 @@
 #include "viu_lld_interface.h"
 #include "viu_proc.h"
 #include "viu_util.h"
+#include "viu_mpp.h"
 
 #define VIU_CLASS_NAME		"molchip_class_viu"
 #define VIU_NAME		"molchip_viu"
 #define VIU_PROC_NAME "viuctl"
-static volatile int count = 0;
-struct cdev viu_cdev;
-static int major;
-static int minor;
 static dev_t devno;
 static struct class *cls;
 static struct device *test_device;
 struct mc_viu_info *viu_info;
-ssize_t procfs_viu_read(struct file *filp, char __user *buf, size_t len, loff_t *ops)
+static ssize_t procfs_viu_read(struct file *filp, char __user *buf, size_t len, loff_t *ops)
 {
-	viu_lld_dump_mgr();
+	viu_lld_dump_mgr(NULL);
 	//note:must return 0.I donot want to send any data to userspace
 	return 0;
 }
 static ssize_t procfs_viu_write(struct file *file, const char __user *buf, size_t size, loff_t *ppos)
 {
-	char cmd[10];
-	int ret;
-	memset(cmd, 0, sizeof(cmd));
-	if(size > sizeof(cmd)){
-		return 1;
-	}
-	ret = copy_from_user(cmd, buf, size);
-	if(0 > ret)
+	char cmd;
+
+	if(size == 0)
 		return 0;
-	if(cmd[0] == 'c'){
+	if(get_user(cmd, buf))
+		return -EFAULT;
+
+	if(cmd == 'c'){
 		viu_sample(VIU_TEST_CASE_FIELD);
 	}
-	if(cmd[0] == 'z'){
+	if(cmd == 'z'){
 		viu_sample(VIU_TEST_CASE_FRAME);
 	}
-	if((cmd[0] >= '0') && (cmd[0] <= '7')){
-		//int chn = cmd[0] - '0';
+	if(cmd == 'r'){
+		viu_proc_clear_cnt();
 	}
-	return 1;
+
+	return size;
 }
 
 static const struct proc_ops viu_procfs_operations = {
@@ -66,31 +62,24 @@ static int mc_viu_dev_init(struct platform_device *pdev)
 
 	dev_info(&pdev->dev, "dev_init\n");
 
-	ret = alloc_chrdev_region(&devno, minor, 1, VIU_NAME);
+	ret = alloc_chrdev_region(&devno, 0, 1, VIU_NAME);
 	if(ret < 0) {
 		pr_err("failed to alloc_chrdev_region --> %d\n",ret);
 		return ret;
 	}
-	major = MAJOR(devno);
-	minor = MINOR(devno);
 
-    viu_cdev.owner = THIS_MODULE;
-	//TODO : fops comes from hld define
-   // cdev_init(&viu_cdev, NULL);
-    //ret = cdev_add(&viu_cdev, devno, 1);
-	//if (ret) {
-    //            pr_err("unable to register %s dev\n", VIU_NAME);
-    //            return ret;
-     //   }
 
 	cls = class_create(VIU_CLASS_NAME);
 	if (IS_ERR(cls)) {
                 pr_err("unable to create %s\n", VIU_CLASS_NAME);
+		unregister_chrdev_region(devno, 1);
 		return -EBUSY;
 	}
 
 	test_device = device_create(cls, NULL, devno, NULL, VIU_NAME);
 	if (IS_ERR(test_device)) {
+		class_destroy(cls);
+		unregister_chrdev_region(devno, 1);
 		return -EBUSY;
 	}
 
@@ -99,18 +88,12 @@ static int mc_viu_dev_init(struct platform_device *pdev)
 
 static void mc_viu_dev_deinit(struct platform_device *pdev)
 {
-	if (cls) {
-		device_destroy(cls, devno);
-		class_destroy(cls);
-	}
-	unregister_chrdev(major, "viu");
+	device_destroy(cls, devno);
+	class_destroy(cls);
+	unregister_chrdev_region(devno, 1);
 	dev_info(&pdev->dev, "exit\n");
 }
-extern irqreturn_t viu_irq_handler(int irq, void *priv);
-extern irqreturn_t viu_irq_lite_handler(int irq, void *priv);
-extern void set_viu_mgr(struct viu_dev_mgr *viu_mgr);
-extern int viu_init_tasklet(void);
-extern int viu_rm_tasklet(void);
+
 
 static int mc_viu_probe(struct platform_device *pdev)
 {
@@ -156,6 +139,7 @@ static int mc_viu_probe(struct platform_device *pdev)
 	mutex_init(&viu_info->viu_mgr->viu_mgr_lock);
 	/* before the interrupts, whose handlers use both */
 	set_viu_mgr(viu_info->viu_mgr);
+	viu_info->viu_mgr->viu_sys_info = viu_info->dts_info;
 	viu_init_tasklet();
 	INIT_WORK(&viu_info->viu_mgr->overflow_recovery_work,
 		  viu_overflow_recovery_work);
@@ -164,44 +148,47 @@ static int mc_viu_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto exit;
 	viu_info->dts_info.irq_viu_master = ret;
-	ret = devm_request_irq(dev, viu_info->dts_info.irq_viu_master , viu_irq_handler, 0,
+	ret = request_irq(viu_info->dts_info.irq_viu_master , viu_irq_handler, 0,
 			pdev->name, viu_info);
 	if (ret) {
 		dev_err(dev, "failed to request irq_dhd\n");
-		printk(KERN_ERR "failed to request irq_dhd\n");
 		goto exit;
 	}
 	dev_info(dev, "master irq 0x%x\n",viu_info->dts_info.irq_viu_master);
 
 	ret = platform_get_irq(pdev, 1);
 	if (ret < 0)
-		goto exit;
+		goto exit_irq;
 	viu_info->dts_info.irq_viu_slave = ret;
-	ret = devm_request_irq(dev, viu_info->dts_info.irq_viu_slave , viu_irq_lite_handler, 0,
+	ret = request_irq(viu_info->dts_info.irq_viu_slave , viu_irq_lite_handler, 0,
 			pdev->name, viu_info);
 	if (ret) {
 		dev_err(dev, "failed to request irq_dhd\n");
-		printk(KERN_ERR "failed to request irq_dhd\n");
-		goto exit;
+		goto exit_irq;
 	}
 	dev_info(dev, "slave irq 0x%x\n",viu_info->dts_info.irq_viu_slave);
 
 	ret = mc_viu_dev_init(pdev);
 	if (ret) {
 		dev_err(dev, "failed to mc_viu_init\n");
-		goto exit;
+		goto exit_irqs;
 	}
 
 	viu_info->viu_mgr->viu_sys_info = viu_info->dts_info;
     /* create debugfs for LLD driver test */
-	viu_info->viu_proc_dir = proc_create(VIU_PROC_NAME, 0777, viu_info->viu_proc_dir, &viu_procfs_operations);
+	viu_info->viu_proc_dir = proc_create(VIU_PROC_NAME, 0644, NULL, &viu_procfs_operations);
 	if(viu_info->viu_proc_dir == NULL){
 		dev_err(dev, "viu failed to create proc fs\n");
 	}
 	return 0;
 
+exit_irqs:
+	free_irq(viu_info->dts_info.irq_viu_slave, viu_info);
+exit_irq:
+	free_irq(viu_info->dts_info.irq_viu_master, viu_info);
 exit:
 	viu_rm_tasklet();
+	set_viu_mgr(NULL);
 	mutex_destroy(&viu_info->viu_mgr->viu_mgr_lock);
 
 	return ret;
@@ -213,14 +200,19 @@ static void mc_viu_remove(struct platform_device *pdev)
 
 	dev_info(&pdev->dev, "remove\n");
 
+	if(viu->viu_proc_dir)
+		remove_proc_entry(VIU_PROC_NAME, NULL);
 	mc_viu_dev_deinit(pdev);
+
+	//first what starts the tasklets and the work, then these
+	free_irq(viu->dts_info.irq_viu_slave, viu);
+	free_irq(viu->dts_info.irq_viu_master, viu);
+	viu_stop_timers(viu->viu_mgr);
 	viu_rm_tasklet();
 	cancel_work_sync(&viu->viu_mgr->overflow_recovery_work);
+
+	set_viu_mgr(NULL);
 	mutex_destroy(&viu->viu_mgr->viu_mgr_lock);
-	if(viu_info->viu_proc_dir)
-		remove_proc_entry(VIU_PROC_NAME, NULL);
-	devm_kfree(&pdev->dev, viu->viu_mgr);
-	devm_kfree(&pdev->dev, viu);
 }
 
 static const struct of_device_id mc_viu_match[] = {
@@ -238,23 +230,28 @@ static struct platform_driver mc_viu_driver = {
 	.driver = {
 		.name = "mc_viu",
 		.of_match_table = mc_viu_match,
+		/* There is one VIU, and its state is global */
+		.suppress_bind_attrs = true,
 	},
 };
 
-static int mc_viu_init(void)
+int mc_viu_init(void)
 {
-	return platform_driver_register(&mc_viu_driver);
+	int ret = platform_driver_register(&mc_viu_driver);
+
+	if(ret == 0 && !get_viu_dev_mgr()){
+		pr_err("viu: no device\n");
+		platform_driver_unregister(&mc_viu_driver);
+		ret = -ENODEV;
+	}
+	return ret;
 }
 
-static void mc_viu_exit(void)
+void mc_viu_exit(void)
 {
 	platform_driver_unregister(&mc_viu_driver);
 }
 
-module_init(mc_viu_init);
-module_exit(mc_viu_exit);
-//module_platform_driver(mc_viu_driver);
-//MODULE_LICENSE("Dual BSD/GPL");
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("Molchip viu driver");
 MODULE_ALIAS("viu module");

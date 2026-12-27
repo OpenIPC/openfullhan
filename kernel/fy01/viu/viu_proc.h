@@ -291,7 +291,7 @@ typedef struct
 	uint8_t             mirr_en;
 	uint8_t             flip_en;
 	uint8_t		dis_irq;//AD err.user timer cb hld.
-	uint8_t     timework_delay_time;//ms
+	uint16_t     timework_delay_time;//ms
 	uint8_t    field_sensor_flag;
 	uint8_t		mirr_minus_coef;//for mirror minus calc
 	uint8_t  ch_downsubsample;//0:2x,1:4x
@@ -333,6 +333,8 @@ typedef struct
 	uint32_t ch_lineovf_cnt;
 	uint32_t ch_fieldovf_cnt;
 	uint32_t ch_usebusy1_cnt;
+	uint32_t ch_lostint_cnt;
+	uint32_t ch_lostsync_cnt;
 	uint32_t  chn_dig_sta;//viu_dig_state
 	uint8_t cur_pts_idx;
 } viu_ch_info;
@@ -357,7 +359,7 @@ typedef struct
 
 
 #define VIU_QUEUE_BUF_MAX 10
-#define VIU_FAKE_BUF_MAX 3
+#define VIU_FAKE_BUF_MAX 4
 typedef enum{
 	VIU_BUFSTS_INITED,   /*can use to store userspace queue buf*/
 	VIU_BUFSTS_IDLE, //store in idle list
@@ -542,12 +544,27 @@ void viu_fix_block_para_in_vdsen(viu_ch_info *ch_info);
 void viu_set_block_direct(int ch_id,viu_ch_info	*ch_info,uint8_t opt);
 void viu_set_block_bypass(int ch_id,viu_ch_info	*ch_info,uint8_t opt);
 void viu_lld_dump_reg(void);
-void viu_lld_dump_mgr(void);
+struct seq_file;
+void viu_lld_dump_mgr(struct seq_file *s);//NULL: to the kernel log
+void viu_proc_clear_cnt(void);
+int viu_init_tasklet(void);
+int viu_rm_tasklet(void);
+void viu_stop_timers(struct viu_dev_mgr *viu_mgr);
+void viu_dig_work_disable(struct viu_dev_mgr *viu_mgr);
+//ms per frame; a rate of 0 counts as 1
+static inline uint16_t viu_frame_ms(uint8_t fps)
+{
+	return 1000 / (fps ? fps : 1);
+}
 uint32_t viu_read_ch_ysum(uint8_t ch_id,uint8_t opt);
 void viu_lld_soft_reset(void);
 int viu_testmode_is_en(viu_cfg_info *cfg_info);
+int tp28xx_audio_init(void);
+void set_viu_mgr(struct viu_dev_mgr *viu_mgr);
+irqreturn_t viu_irq_handler(int irq, void *priv);
+irqreturn_t viu_irq_lite_handler(int irq, void *priv);
+int tp2828_module_init(int mux_num,int fps_mode,int port_id,int is_dll_mode,viu_lld_sensor_info sensor_info[VIU_CHN_MAX]);
 void viu_overflow_recovery_work(struct work_struct *work);
-void viu_overflow_recovery_core(void);
 void viu_set_dropframe(viu_ch_info *ch_info,int opt,int chn_id);
 
 
