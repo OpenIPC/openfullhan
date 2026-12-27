@@ -1719,7 +1719,10 @@ static void vppu_cmd_ch0_set_scaling_coef(vppu_cmd_t *cmd,
 			(cmd->yuv_layer.img_info.format == FORMAT_YVU420SP)) ||
 			cmd->yuv_layer.img_info.img0_scalar_en) {
 			scalar_mode = cmd->yuv_layer.img_info.scalar0_mode;
-			vppu_cmd_fill_sc_coef(&sc_coef, scalar_mode, is_scalarup, 0);
+			if (cmd->sccoef0_valid)
+				memcpy((void *)&sc_coef, (void *)&cmd->scalercoef0, sizeof(sc_coef));
+			else
+				vppu_cmd_fill_sc_coef(&sc_coef, scalar_mode, is_scalarup, 0);
 			vppu_cmd_ch0_scalar_coef_tbl0_write(cmdptr, &sc_coef);
 		}
 		break;
@@ -1853,7 +1856,7 @@ static void vppu_ch1_cmd_register_write(g2d_cmd_t *cmd, uint32_t cmdptr)
 	}
 }
 
-void vppu_int_mask(void)
+static void vppu_int_mask(void)
 {
 	uint16_t offset = 0;
 
@@ -1891,7 +1894,7 @@ void vppu_int_clr(uint8_t chn_id)
 	}
 }
 
-void vppu_chn_clkeb(uint8_t ch0_eb, uint8_t ch1_eb)
+static void vppu_chn_clkeb(uint8_t ch0_eb, uint8_t ch1_eb)
 {
 	uint32_t val = 0;
 
@@ -2402,8 +2405,8 @@ static int vppu_check_osd0_cfg(vppu_cmd_t *cmd)
 			goto exit;
 		}
 	} else {
-		if (ALIGN_TO(img_info->src_pitch, 4) != img_info->src_pitch) {
-			d_printk(DBG_INF_ERR, "ERR vppuparam: osd0 src_pitch %d, img_size(w%d, h%d), src_pitch need align 4.\n",
+		if (ALIGN_TO(img_info->src_pitch, img_info->format == FORMAT_ARGB8888 ? 2 : 4) != img_info->src_pitch) {
+			d_printk(DBG_INF_ERR, "ERR vppuparam: osd0 src_pitch %d, img_size(w%d, h%d), src_pitch need align.\n",
 				img_info->src_pitch, img_info->img_size.w, img_info->img_size.h);
 			goto exit;
 		}
@@ -2485,8 +2488,8 @@ static int vppu_check_osd1_cfg(g2d_cmd_t *cmd)
 			goto exit;
 		}
 	} else {
-		if (ALIGN_TO(img_info->src_pitch, 4) != img_info->src_pitch) {
-			d_printk(DBG_INF_ERR, "ERR vppuparam: osd1 src_pitch %d, img_size(w%d, h%d), src_pitch need align 4.\n",
+		if (ALIGN_TO(img_info->src_pitch, img_info->format == FORMAT_ARGB8888 ? 2 : 4) != img_info->src_pitch) {
+			d_printk(DBG_INF_ERR, "ERR vppuparam: osd1 src_pitch %d, img_size(w%d, h%d), src_pitch need align.\n",
 				img_info->src_pitch, img_info->img_size.w, img_info->img_size.h);
 			goto exit;
 		}
@@ -2606,8 +2609,8 @@ static int vppu_check_osd2_cfg(g2d_cmd_t *cmd)
 			goto exit;
 		}
 	} else {
-		if (ALIGN_TO(img_info->src_pitch, 4) != img_info->src_pitch) {
-			d_printk(DBG_INF_ERR, "ERR vppuparam: osd2 src_pitch %d, img_size(w%d, h%d), src_pitch need align 4.\n",
+		if (ALIGN_TO(img_info->src_pitch, img_info->format == FORMAT_ARGB8888 ? 2 : 4) != img_info->src_pitch) {
+			d_printk(DBG_INF_ERR, "ERR vppuparam: osd2 src_pitch %d, img_size(w%d, h%d), src_pitch need align.\n",
 				img_info->src_pitch, img_info->img_size.w, img_info->img_size.h);
 			goto exit;
 		}
@@ -2705,7 +2708,7 @@ static int vppu_check_ch0_wout0_cfg(vppu_cmd_t *cmd)
 				goto exit;
 			}
 		} else {
-			if (ALIGN_TO(wout_info->display_pitch, 4) != wout_info->display_pitch) {
+			if (ALIGN_TO(wout_info->display_pitch, wout_info->format == FORMAT_ARGB8888 ? 2 : 4) != wout_info->display_pitch) {
 				d_printk(DBG_INF_ERR, "ERR vppuparam: uncmp, ch0 wout0(w%d, h%d), display_pitch %d\n", wout_info->wout_roi.w, wout_info->wout_roi.h, wout_info->display_pitch);
 				goto exit;
 			}
@@ -2982,7 +2985,7 @@ static int vppu_check_ch1_wout0_cfg(g2d_cmd_t *cmd)
 			goto exit;
 		}
 	} else {
-		if (ALIGN_TO(wout_info->display_pitch, 4) != wout_info->display_pitch) {
+		if (ALIGN_TO(wout_info->display_pitch, wout_info->format == FORMAT_ARGB8888 ? 2 : 4) != wout_info->display_pitch) {
 			d_printk(DBG_INF_ERR, "ERR vppuparam: uncmp, ch1 wout0(w%d, h%d), display_pitch %d\n", wout_info->wout_roi.w, wout_info->wout_roi.h, wout_info->display_pitch);
 			goto exit;
 		}

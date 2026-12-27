@@ -12,112 +12,161 @@
  * General Public License for more details.
  */
 
-#include <linux/dma-mapping.h>
 #include "vppu_common.h"
+#include "vppu_mpp.h"
 
-#define VPPU_NAME			"molchip_vppu"
-#define VPPU_CLASS_NAME		"molchip_class_vppu"
+#define VPPU_MAX_BUF_KB		(64 << 10)
 
-static int major;
-static int minor;
-static dev_t devno;
-static struct class *cls;
-static struct device *test_device;
-struct cdev vppu_cdev;
+static unsigned int wkbuf = 1080;
+module_param(wkbuf, uint, 0444);
+MODULE_PARM_DESC(wkbuf, "KB of media memory for graphics between two steps");
+static unsigned int vgsbuf = 1080;
+module_param(vgsbuf, uint, 0444);
+MODULE_PARM_DESC(vgsbuf, "KB of media memory for video between two steps");
+static unsigned int bypas;
+module_param(bypas, uint, 0444);
+MODULE_PARM_DESC(bypas, "1: compressed frames go to the display as they are, if it can scale them");
 
-int vppu_dbgfs_para = 3;//log level
+/* ---- /proc/umap/vppu ---- */
 
-static ssize_t debugfs_vppu_write(struct file *file, const char __user *buf, size_t size, loff_t *ppos)
+static void show_op(struct seq_file *m, const struct vppu_job_info *info)
 {
-	int rtn = 0;
-	char cmd[10];
+	int i;
 
-	memset(cmd, 0x00, sizeof(cmd));
-	if (size > sizeof(cmd)) {
-		return 1;
-	}
-
-	rtn = copy_from_user(cmd, buf, size);
-	if (0 > rtn)
-		return 0;
-
-	if (cmd[0] == 'z') {
-		//vppu_sample();
-		printk("vppu sample\n");
-	}
-
-	return 1;
+	seq_printf(m, "%13x%9u%8u", info->id, info->vdma_cnt, info->vppu_cnt);
+	for (i = 0; i < ARRAY_SIZE(info->op); i++)
+		seq_printf(m, "    %04ux%04u->%04ux%04u", info->op[i].src_w, info->op[i].src_h,
+			   info->op[i].dst_w, info->op[i].dst_h);
+	seq_printf(m, "%11lld%9lld%7d\n", info->time, info->hw_time, info->type);
 }
 
-static const struct file_operations vppu_dbg_operations = {
-	.write = debugfs_vppu_write,
-};
-
-static void mcvppu_free_mem(struct mc_vppu *vppu)
+static int vppu_proc_show(struct seq_file *m, void *v)
 {
-	struct device *dev = vppu->dev;
-	size_t buf_size = 0;
+	static const char job_titles[] =
+		"   JobHdl(HEX)   VdmaN   VppuN   VppuJobOperation(1st)   VppuJobOperation(2nd)   TimeCost   HwCost   Type\n";
+	struct vppu_job_state_cnt cnt;
+	struct vppu_job_info *info, slowest;
+	struct vppu_job_load load;
+	u32 phys, size;
+	int i;
 
-	/*cmd_num 4, 22.25kb*/
-	buf_size = 0x700 * CMD_NUM * 2 + 0x400 * CMD_NUM * 2 + 0x40 * 4;
+	info = kcalloc(JOB_INFO_CNT, sizeof(*info), GFP_KERNEL);
+	if (!info)
+		return -ENOMEM;
+	vppu_get_job_info(info, &slowest, &cnt);
+	vppu_job_get_load(&load);
 
-	if (vppu->mem.vir_addr) {
-		dma_free_coherent(dev, buf_size, vppu->mem.vir_addr, vppu->mem.phy_addr);
-	}
-}
+	seq_puts(m, "[VPPU] Version:[openfullhan]\n");
+	seq_puts(m, "-----VPPU MODULE PARAM-------------------------------------------------------------------\n");
+	seq_puts(m, "   MaxJobNum   MaxProcNum   MaxCmdNum   ProcVppu   ProcG2d   ProcVdma   CrtJobNum\n");
+	seq_printf(m, "%12u%13u%12u%11u%10u%11u%12u\n\n", JOB_NUM, PROC_NUM, 2,
+		   load.vppu, load.g2d, load.vdma, load.jobs);
 
-static int mcvppu_alloc_mem(struct mc_vppu *vppu)
-{
-	int rtn = 0;
-	struct device *dev = vppu->dev;
-	size_t buf_size = 0;
-	vppu->mem.vir_addr = NULL;
-
-	/*cmd_num 4, 22.25kb*/
-	buf_size = 0x700 * CMD_NUM * 2 + 0x400 * CMD_NUM * 2 + 0x40 * 4;
-
-	vppu->mem.vir_addr = dma_alloc_coherent(dev, buf_size, &vppu->mem.phy_addr, GFP_KERNEL);
-	if (!vppu->mem.vir_addr) {
-		dev_err(dev, "alloc mem fail !\n");
-		return PTR_ERR(vppu->mem.vir_addr);
+	seq_puts(m, "-----VPPU WORK BUFFER INFO---------------------------------------------------------------\n");
+	seq_puts(m, "   Type      PhyAddr      Size(KB)\n");
+	for (i = 0; i < BUF_CNT; i++) {
+		vppu_buf_info(i, &phys, &size);
+		seq_printf(m, "   %s%13x%13u\n", i == BUF_TDE ? " TDE" : " VGS", phys, size >> 10);
 	}
 
-	return rtn;
+	seq_puts(m, "\n-----VPPU RECENT JOB INFO----------------------------------------------------------------\n");
+	seq_printf(m, "   SeqNo%s", job_titles);
+	for (i = 0; i < JOB_INFO_CNT; i++) {
+		seq_printf(m, "%8u", i);
+		show_op(m, &info[i]);
+	}
+	seq_puts(m, "\n-----VPPU MAX WASTETIME JOB INFO---------------------------------------------------------\n");
+	seq_puts(m, job_titles);
+	show_op(m, &slowest);
+
+	seq_puts(m, "\n-----VPPU JOB STATE----------------------------------------------------------------------\n");
+	seq_puts(m, "   Success   Fail   Cancel   AllJobNum\n");
+	seq_printf(m, "%10u%7u%9u%12u\n\n", cnt.success, cnt.fail, cnt.cancel,
+		   cnt.success + cnt.fail + cnt.cancel);
+	vgs_show(m);
+	kfree(info);
+	return 0;
 }
+
+/* "name=number" somewhere in the text */
+static bool get_number(const char *text, const char *name, int *val)
+{
+	const char *p = strstr(text, name);
+	char number[8];
+
+	if (!p)
+		return false;
+	p += strlen(name);
+	strscpy(number, p);
+	number[1 + strspn(number + 1, "0123456789")] = 0;
+	return !kstrtoint(number, 10, val);
+}
+
+/*
+ * Values for tests: the background and the alpha of the tde's compression
+ * (glbAlp= bgR= bgG= bgB=, taken once a colour is given), the brightness of
+ * the vgs (setBrt=) and the alpha threshold of ARGB1555 (setAlpThr=).
+ */
+static ssize_t vppu_proc_write(struct file *file, const char __user *buf, size_t count,
+			       loff_t *ppos)
+{
+	static const char * const bg_names[] = { "bgR=", "bgG=", "bgB=" };
+	static int alpha, bg[3];
+	static DEFINE_MUTEX(lock);
+	bool any = false;
+	char text[65];
+	int i, val;
+
+	count = min(count, sizeof(text) - 1);
+	if (!count || copy_from_user(text, buf, count))
+		return -EFAULT;
+	text[count] = 0;
+
+	mutex_lock(&lock);
+	get_number(text, "glbAlp=", &alpha);
+	for (i = 0; i < ARRAY_SIZE(bg); i++)
+		any |= get_number(text, bg_names[i], &bg[i]);
+	if (any) {
+		vppu_glb_alpha = alpha;
+		for (i = 0; i < ARRAY_SIZE(bg); i++)
+			vppu_fbc_background[i] = bg[i];
+	}
+	if (get_number(text, "setBrt=", &val))
+		vppu_brightness = val;
+	if (get_number(text, "setAlpThr=", &val))
+		vppu_alpha_threshold = val;
+	mutex_unlock(&lock);
+	return count;
+}
+
+/* ---- /dev/vppu, for libmpi ---- */
 
 static int mcvppu_open(struct inode *node, struct file *file)
 {
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
+	return 0;
 }
 
 static int mcvppu_release(struct inode *node, struct file *file)
 {
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
+	vppu_job_cancel_owner(file);
+	return 0;
 }
 
 static long mcvppu_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
-}
+	void __user *uarg = (void __user *)arg;
+	long ret;
 
-static ssize_t mcvppu_read(struct file *file, char __user *buffer, size_t size, loff_t *loff)
-{
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
-}
-
-static ssize_t mcvppu_write(struct file *file, const char __user *buffer, size_t size, loff_t *loff)
-{
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
+	ret = tde_ioctl(file, cmd, uarg);
+	if (ret == -ENOIOCTLCMD)
+		ret = vgs_task_ioctl(file, cmd, uarg);
+	if (ret == -ENOIOCTLCMD)
+		ret = vgs_ioctl(file, cmd, uarg);
+	if (ret == -ENOIOCTLCMD) {
+		vppu_err("ioctl 0x%x is not known\n", cmd);
+		ret = 0;
+	}
+	return ret;
 }
 
 static const struct file_operations mcvppu_fops = {
@@ -125,201 +174,147 @@ static const struct file_operations mcvppu_fops = {
 	.open = mcvppu_open,
 	.release = mcvppu_release,
 	.unlocked_ioctl = mcvppu_ioctl,
-#ifdef CONFIG_COMPAT
-	.compat_ioctl = mcvppu_ioctl,
-#endif
-	.read = mcvppu_read,
-	.write = mcvppu_write,
-	.llseek = default_llseek,
 };
 
-static int mcvppu_init(void)
+static struct fymedia_device mcvppu_device = {
+	.minor = FY_ID_VGS,
+	.devfs_name = "vppu",
+	.owner = THIS_MODULE,
+	.fops = &mcvppu_fops,
+};
+
+/* ---- the MPP modules ---- */
+
+static u32 mcvppu_ver(void)
 {
-	int rtn = 0;
-
-	rtn = alloc_chrdev_region(&devno, minor, 1, VPPU_NAME);
-	if (rtn < 0) {
-		pr_err("fail to alloc_chrdev_region, %s !\n", VPPU_NAME);
-		return rtn;
-	}
-	major = MAJOR(devno);
-	minor = MINOR(devno);
-
-	cdev_init(&vppu_cdev, &mcvppu_fops);
-	vppu_cdev.owner = THIS_MODULE;
-	rtn = cdev_add(&vppu_cdev, devno, 1);
-	if (rtn) {
-		pr_err("fail to register %s dev !\n", VPPU_NAME);
-		return rtn;
-	}
-
-	cls = class_create(VPPU_CLASS_NAME);
-	if (IS_ERR(cls)) {
-		pr_err("fail to create %s !\n", VPPU_CLASS_NAME);
-		return -EBUSY;
-	}
-
-	test_device = device_create(cls, NULL, devno, NULL, VPPU_NAME);
-	if (IS_ERR(test_device)) {
-		pr_err("fail to create %s device !\n", VPPU_NAME);
-		return -EBUSY;
-	}
-
-	return rtn;
+	return FY_VERSION_MAGIC;
 }
 
-static void mcvppu_exit(void)
+static int mcvppu_mod_init(void *data)
 {
-	if (!IS_ERR(cls)) {
-		device_destroy(cls, devno);
-		class_destroy(cls);
+	return 0;
+}
+
+static void mcvppu_mod_exit(void)
+{
+}
+
+static struct umap_module mcvppu_modules[] = {
+	{
+		.name = "vppulld",
+		.id = FY_ID_VPPU,
+	}, {
+		.name = "tde",
+		.id = FY_ID_TDE,
+		.export_funcs = (void *)&tde_funcs,
+	}, {
+		.name = "vgs",
+		.id = FY_ID_VGS,
+		.export_funcs = (void *)&vgs_funcs,
+	},
+};
+
+static void mcvppu_unregister(int cnt)
+{
+	while (cnt--)
+		CMPI_UnRegisterModule(mcvppu_modules[cnt].id);
+}
+
+static int mcvppu_register(void)
+{
+	struct cmpi_proc_item *item;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mcvppu_modules); i++) {
+		struct umap_module *m = &mcvppu_modules[i];
+
+		m->owner = THIS_MODULE;
+		m->init = mcvppu_mod_init;
+		m->exit = mcvppu_mod_exit;
+		m->ver_checker = mcvppu_ver;
+		if (CMPI_RegisterModule(m)) {
+			mcvppu_unregister(i);
+			return -EBUSY;
+		}
 	}
-	unregister_chrdev(major, VPPU_NAME);
+	item = CMPI_CreateProc("vppu", vppu_proc_show, NULL);
+	if (item)
+		item->write = vppu_proc_write;
+	if (CMPI_RegisterDevice(&mcvppu_device)) {
+		if (item)
+			CMPI_RemoveProc("vppu");
+		mcvppu_unregister(ARRAY_SIZE(mcvppu_modules));
+		return -EBUSY;
+	}
+	return 0;
+}
+
+/* ---- the scaler ---- */
+
+static int mcvppu_get_resources(struct platform_device *pdev)
+{
+	vppu_context_t *ctx = vppu_get_context();
+	struct device *dev = &pdev->dev;
+	const struct {
+		const char *name;
+		struct clk **clk;
+	} clks[] = {
+		{ "vpu_vppu_clk", &ctx->vpu_vppu_clk },
+		{ "vpu_mux_vppu", &ctx->vpu_mux_vppu },
+		{ "vpu_apb_vdma", &ctx->vpu_apb_vdma },
+		{ "vpu_axi_vdma", &ctx->vpu_axi_vdma },
+	};
+	uint32_t *bases[] = {
+		&ctx->vppu_cfg_base, &ctx->vdma_apb_cfg_base, &ctx->vdma_axi_cfg_base,
+	};
+	void __iomem *base;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(clks); i++) {
+		*clks[i].clk = devm_clk_get(dev, clks[i].name);
+		if (IS_ERR(*clks[i].clk))
+			return dev_err_probe(dev, PTR_ERR(*clks[i].clk), "no %s\n", clks[i].name);
+	}
+	ctx->vpu_apb_reg = syscon_regmap_lookup_by_phandle(dev->of_node, "mochip,syscon-ap-vpu");
+	if (IS_ERR(ctx->vpu_apb_reg))
+		return dev_err_probe(dev, PTR_ERR(ctx->vpu_apb_reg), "no mochip,syscon-ap-vpu\n");
+	for (i = 0; i < ARRAY_SIZE(bases); i++) {
+		base = devm_platform_ioremap_resource(pdev, i);
+		if (IS_ERR(base))
+			return PTR_ERR(base);
+		*bases[i] = (__force uint32_t)base;
+	}
+	return 0;
 }
 
 static int mc_vppu_probe(struct platform_device *pdev)
 {
-	int rtn = 0;
-	struct mc_vppu *vppu;
-	struct device *dev = &pdev->dev;
-	struct resource *res;
-	vppu_context_t *vppu_handle = NULL;
+	int rtn;
 
-	vppu = devm_kzalloc(dev, sizeof(*vppu), GFP_KERNEL);
-	if (!vppu) {
-		dev_err(dev, "fail to devm_kzalloc mc_vppu !\n");
-		return -ENOMEM;
-	}
-	vppu->dev = &pdev->dev;
+	rtn = mcvppu_get_resources(pdev);
+	if (rtn)
+		return rtn;
+	vppu_hal_init();
+	rtn = vppu_buf_init(wkbuf << 10, vgsbuf << 10);
+	if (rtn)
+		return rtn;
+	rtn = vppu_init(pdev);
+	if (rtn)
+		goto err_buf;
+	rtn = vgs_init(bypas == 1);
+	if (rtn)
+		goto err_jobs;
+	rtn = mcvppu_register();
+	if (rtn)
+		goto err_vgs;
+	return 0;
 
-	vppu->reg.vpu_vppu_clk = devm_clk_get(&pdev->dev, "vpu_vppu_clk");
-	if (IS_ERR(vppu->reg.vpu_vppu_clk)) {
-		dev_err(&pdev->dev, "fail to found vpu_vppu_clk !\n");
-		rtn = PTR_ERR(vppu->reg.vpu_vppu_clk);
-		goto alloc_exit;
-	}
-	vppu->reg.vpu_mux_vppu = devm_clk_get(&pdev->dev, "vpu_mux_vppu");
-	if (IS_ERR(vppu->reg.vpu_mux_vppu)) {
-		dev_err(&pdev->dev, "fail to found vpu_mux_vppu !\n");
-		rtn = PTR_ERR(vppu->reg.vpu_mux_vppu);
-		goto alloc_exit;
-	}
-	vppu->reg.vpu_apb_vdma = devm_clk_get(&pdev->dev, "vpu_apb_vdma");
-	if (IS_ERR(vppu->reg.vpu_apb_vdma)) {
-		dev_err(&pdev->dev, "fail to found vpu_apb_vdma !\n");
-		rtn = PTR_ERR(vppu->reg.vpu_apb_vdma);
-		goto alloc_exit;
-	}
-	vppu->reg.vpu_axi_vdma = devm_clk_get(&pdev->dev, "vpu_axi_vdma");
-	if (IS_ERR(vppu->reg.vpu_axi_vdma)) {
-		dev_err(&pdev->dev, "fail to found vpu_axi_vdma !\n");
-		rtn = PTR_ERR(vppu->reg.vpu_axi_vdma);
-		goto alloc_exit;
-	}
-	vppu->reg.vpu_apb_reg = syscon_regmap_lookup_by_phandle(dev->of_node, "mochip,syscon-ap-vpu");
-	if (IS_ERR(vppu->reg.vpu_apb_reg)) {
-		dev_err(dev, "fail to map vpu_apb_reg !\n");
-		rtn = PTR_ERR(vppu->reg.vpu_apb_reg);
-		goto alloc_exit;
-	}
-
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	vppu->reg.vppu_cfg_base = devm_ioremap_resource(dev, res);
-	if (IS_ERR((__force void *)vppu->reg.vppu_cfg_base)) {
-		rtn = PTR_ERR((__force void *)vppu->reg.vppu_cfg_base);
-		goto alloc_exit;
-	}
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-	vppu->reg.vdma_apb_cfg_base = devm_ioremap_resource(dev, res);
-	if (IS_ERR((__force void *)vppu->reg.vdma_apb_cfg_base)) {
-		rtn = PTR_ERR((__force void *)vppu->reg.vdma_apb_cfg_base);
-		goto alloc_exit;
-	}
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 2);
-	vppu->reg.vdma_axi_cfg_base = devm_ioremap_resource(dev, res);
-	if (IS_ERR((__force void *)vppu->reg.vdma_axi_cfg_base)) {
-		rtn = PTR_ERR((__force void *)vppu->reg.vdma_axi_cfg_base);
-		goto alloc_exit;
-	}
-
-	vppu_handle = vppu_create_handle();
-	if (!vppu_handle) {
-		dev_err(dev, "fail to create handle !\n");
-		rtn = -ENOMEM;
-		goto handle_exit;
-	}
-	vppu_set_context(vppu_handle);
-	vppu_handle->vpu_apb_reg = vppu->reg.vpu_apb_reg;
-	vppu_handle->vppu_cfg_base = (uint32_t)vppu->reg.vppu_cfg_base;
-	vppu_handle->vdma_apb_cfg_base = (uint32_t)vppu->reg.vdma_apb_cfg_base;
-	vppu_handle->vdma_axi_cfg_base = (uint32_t)vppu->reg.vdma_axi_cfg_base;
-	vppu_handle->vpu_vppu_clk = vppu->reg.vpu_vppu_clk;
-	vppu_handle->vpu_mux_vppu = vppu->reg.vpu_mux_vppu;
-	vppu_handle->vpu_apb_vdma = vppu->reg.vpu_apb_vdma;
-	vppu_handle->vpu_axi_vdma = vppu->reg.vpu_axi_vdma;
-	vppu_handle->dev = dev;
-
-	rtn = platform_get_irq(pdev, 0);
-	if (rtn < 0)
-		goto handle_exit;
-	vppu->reg.vppu_ch0_irq = rtn;
-	rtn = devm_request_irq(dev, vppu->reg.vppu_ch0_irq, vppu_ch0_irq_handler, 0, pdev->name, vppu);
-	if (rtn) {
-		dev_err(dev, "fail to request vppu ch0 irq !\n");
-		goto handle_exit;
-	}
-	rtn = platform_get_irq(pdev, 1);
-	if (rtn < 0)
-		goto handle_exit;
-	vppu->reg.vppu_ch1_irq = rtn;
-	rtn = devm_request_irq(dev, vppu->reg.vppu_ch1_irq, vppu_ch1_irq_handler, 0, pdev->name, vppu);
-	if (rtn) {
-		dev_err(dev, "fail to request vppu ch1 irq !\n");
-		goto handle_exit;
-	}
-	rtn = platform_get_irq(pdev, 2);
-	if (rtn < 0)
-		goto handle_exit;
-	vppu->reg.vdma_irq = rtn;
-	rtn = devm_request_irq(dev, vppu->reg.vdma_irq, vdma_irq_handler, 0, pdev->name, vppu);
-	if (rtn) {
-		dev_err(dev, "fail to request vdma irq !\n");
-		goto handle_exit;
-	}
-
-	platform_set_drvdata(pdev, vppu);
-	mutex_init(&vppu_handle->vppu_mutex);
-	rtn = mcvppu_init();
-	if (rtn) {
-		dev_err(dev, "fail to init mcvppu !\n");
-		goto init_exit;
-	}
-	rtn = mcvppu_alloc_mem(vppu);
-	if (rtn) {
-		dev_err(dev, "fail to alloc vppu mem !\n");
-		goto init_exit;
-	}
-	vppu_handle->phyaddr = (uint32_t)(vppu->mem.phy_addr);
-	vppu_handle->viraddr = (uint32_t)(vppu->mem.vir_addr);
-
-	vppu->vppu_debugfs_dir= debugfs_create_dir("vppu", 0);
-	if (!vppu->vppu_debugfs_dir) {
-		dev_err(dev, "fail to create /sys/kernel/debug/vppu !\n");
-	}
-	debugfs_create_x32("vppupara", 0777, vppu->vppu_debugfs_dir, &vppu_dbgfs_para);
-	debugfs_create_file("vppuctrl", S_IFREG | S_IRUGO, vppu->vppu_debugfs_dir, NULL, &vppu_dbg_operations);
-
-	return rtn;
-
-init_exit:
-	mcvppu_free_mem(vppu);
-	mcvppu_exit();
-	mutex_destroy(&vppu_handle->vppu_mutex);
-handle_exit:
-	vppu_destroy_handle();
-alloc_exit:
-	devm_kfree(&pdev->dev, vppu);
-
+err_vgs:
+	vgs_exit();
+err_jobs:
+	vppu_deinit();
+err_buf:
+	vppu_buf_exit();
 	return rtn;
 }
 
@@ -334,14 +329,12 @@ MODULE_DEVICE_TABLE(of, mc_vppu_match);
 
 static void mc_vppu_remove(struct platform_device *pdev)
 {
-	struct mc_vppu *vppu = platform_get_drvdata(pdev);
-	vppu_context_t *vppu_handle = vppu_get_context();
-
-	mcvppu_free_mem(vppu);
-	mcvppu_exit();
-	mutex_destroy(&vppu_handle->vppu_mutex);
-	vppu_destroy_handle();
-	devm_kfree(&pdev->dev, vppu);
+	CMPI_UnRegisterDevice(&mcvppu_device);
+	CMPI_RemoveProc("vppu");
+	mcvppu_unregister(ARRAY_SIZE(mcvppu_modules));
+	vgs_exit();
+	vppu_deinit();
+	vppu_buf_exit();
 }
 
 static struct platform_driver mc_vppu_driver = {
@@ -350,15 +343,21 @@ static struct platform_driver mc_vppu_driver = {
 	.driver = {
 		.name = "mc_vppu",
 		.of_match_table = mc_vppu_match,
+		/* There is one scaler, and its state is global */
+		.suppress_bind_attrs = true,
 	},
 };
 
-static int mc_vppu_init(void)
+static int __init mc_vppu_init(void)
 {
+	if (wkbuf > VPPU_MAX_BUF_KB || vgsbuf > VPPU_MAX_BUF_KB) {
+		pr_err("vppu: a work buffer can have %u KB\n", VPPU_MAX_BUF_KB);
+		return -EINVAL;
+	}
 	return platform_driver_register(&mc_vppu_driver);
 }
 
-static void mc_vppu_exit(void)
+static void __exit mc_vppu_exit(void)
 {
 	platform_driver_unregister(&mc_vppu_driver);
 }
@@ -368,4 +367,3 @@ module_exit(mc_vppu_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("Molchip VPPU driver");
 MODULE_ALIAS("vppu module");
-

@@ -21,13 +21,8 @@
 
 #define PROJECT_NUM			2
 
-#define JOB_NUM				16
-#define PROC_NUM			10
-#define CMD_NUM				2
-
-#define PRIORITY_HIGH		60
-#define PRIORITY_LOW		0
-#define PRIORITY_OFFSET		5
+#define JOB_NUM				32
+#define PROC_NUM			32
 
 #define G2D_RESIZE_ALIGN_BASE	32 //64, 32, 16, 8
 
@@ -198,10 +193,6 @@ typedef struct {
 	/*uint8_t uv_order;*/
 	vppu_rim_info_t img0_rim_info;
 	vppu_cm_info_t img0_cm_info;
-	//uint8_t sccoef0_valid;
-	//uint8_t sccoef1_valid;
-	//vppu_scaling_coef_t scalercoef0;
-	//vppu_scaling_coef_t scalercoef1;
 } vppu_yuv_info_t;
 
 typedef struct {
@@ -298,6 +289,9 @@ typedef struct {
 	vppu_wout_info_t ch0_wout0_info;
 	vppu_wout_info_t ch0_wout1_info;
 	vppu_wout_info_t ch0_wout2_info;
+	/*img0's filter; without it one of the driver's tables, by scalar0_mode*/
+	uint8_t sccoef0_valid;
+	vppu_scaling_coef_t scalercoef0;
 } vppu_cmd_t;
 
 typedef struct {
@@ -346,29 +340,27 @@ typedef struct {
 	vdma_cmd_t vdmacmd;
 } vdma_cmdset_t;
 
-typedef struct {
-	uint8_t project;
-	uint32_t job_id;
-	uint8_t sync;
-	uint8_t block;
-	uint32_t timeout;/*ms*/
-} vppu_startproc_t;
+/*
+ * A job is made by the first command added to it, runs its commands one after
+ * the other, and ends with vppu_job_run() or vppu_job_cancel(). These return 0
+ * or one of vppu_errtype_e.
+ */
+int vppu_job_add_ch0(const vppu_cmdset_t *cmdset);
+int vppu_job_add_ch1(const g2d_cmdset_t *cmdset);
+int vppu_job_add_vdma(const vdma_cmdset_t *cmdset);
+/*Waits for the job's end. hw_time: us that the last command took*/
+int vppu_job_run(uint32_t job_id, uint64_t *hw_time);
+int vppu_job_cancel(uint32_t job_id);
+int vppu_job_wait_all(uint8_t project);
 
-typedef enum {
-	VPPU_CMD_IMG_PROC = 0,
-	VPPU_CMD_G2D_PROC,
-	VPPU_CMD_DMA_PROC,
-	VPPU_CMD_START_PROC,
-	VPPU_CMD_WAIT_FOR_DONE,//job
-	VPPU_CMD_CANCEL_JOB,//job
-	VPPU_CMD_WAIT_ALL_DONE,//project
-	VPPU_CMD_RESET,//project
-	VPPU_CMD_MAX,
-} vppu_cmd_e;
+/*A job that belongs to an open file is cancelled when that closes*/
+void vppu_job_set_owner(uint32_t job_id, const void *owner);
+void vppu_job_cancel_owner(const void *owner);
+bool vppu_job_exists(uint32_t job_id);
 
-int vppu_init(void);
-int vppu_ioctl(vppu_cmd_e cmd, void *input, void *output);
-int vppu_deinit(void);
+struct platform_device;
+int vppu_init(struct platform_device *pdev);
+void vppu_deinit(void);
 
 #endif /* __VPPU_INTERFACE_H__ */
 

@@ -59,31 +59,4 @@
 
 #include <linux/platform_device.h>
 
-struct vppu_regs {
-	struct regmap *vpu_apb_reg;
-	void __iomem *vppu_cfg_base;
-	void __iomem *vdma_apb_cfg_base;
-	void __iomem *vdma_axi_cfg_base;
-	struct clk *vpu_vppu_clk;
-	struct clk *vpu_mux_vppu;
-	struct clk *vpu_apb_vdma;
-	struct clk *vpu_axi_vdma;
-	int vppu_ch0_irq;
-	int vppu_ch1_irq;
-	int vdma_irq;
-};
-
-struct vppu_mem {
-	void *vir_addr;
-	dma_addr_t phy_addr;
-};
-
-struct mc_vppu {
-	struct vppu_regs reg;
-	struct device *dev;
-	struct vppu_mem mem;
-	struct dentry *vppu_debugfs_dir;
-};
-
 #endif /* __MC_VPPU_H__ */
-
