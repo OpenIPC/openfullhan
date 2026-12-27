@@ -61,7 +61,7 @@ static void sensor_start(unsigned int lines)
 
 static void start(int fd)
 {
-	struct fh_csi_config csi = { 2, 0xb };
+	struct fh_csi_config csi = { 2, 0xa };
 	struct fh_isp_event event = { .timeout_ms = 2000 };
 	unsigned int i;
 

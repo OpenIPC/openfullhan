@@ -210,7 +210,7 @@ static FH_SINT32 kick(FH_VOID)
 static FH_SINT32 set_sns_fmt(int fmt)
 {
 	struct mipi_conf mipi = {
-		.frq_range = R_400_449,
+		.frq_range = R_550_599,
 		.sensor_mode = NON_WDR,
 		.raw_type = RAW10,
 		.lane_num = 2,
@@ -274,7 +274,7 @@ static FH_SINT32 get_ae_info(Sensor_AE_INFO_S *ae)
 {
 	ae->currIntt = lines;
 	ae->currAGain = gain;
-	ae->currHsf = PIXEL_RATE / LINES * 2 / fps_x2(format);
+	ae->currHsf = LINES * fps_x2(format) / 2;
 	ae->currFrameH = frame_lines;
 	return 0;
 }

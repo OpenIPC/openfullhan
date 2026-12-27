@@ -248,7 +248,7 @@ static void test_means(int fd)
 int main(void)
 {
 	FH_VPU_SIZE vi = { { WIDTH, HEIGHT } };
-	struct fh_csi_config csi = { 2, 0xb };
+	struct fh_csi_config csi = { 2, 0xa };
 	int fd = open("/dev/fh_media", O_RDWR), i, base0, base1;
 	unsigned int rate = 24000000;
 	volatile unsigned int *isp;
