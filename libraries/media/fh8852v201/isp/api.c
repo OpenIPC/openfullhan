@@ -30,6 +30,10 @@ static ISP_CONTRAST_CFG contrast_cfg;
 static ISP_BRIGHTNESS_CFG brightness_cfg;
 static ISP_NR3D_CFG nr3d_cfg;
 static bool nr3d_set;
+static DYNAMIC_DPC_CFG dpc_cfg;
+static ISP_APC_CFG apc_cfg;
+static ISP_LTM_CFG ltm_cfg;
+static bool dpc_set, apc_set, ltm_set;
 static CCM_TABLE ccm_table;
 static ISP_CCM_CFG ccm_hw;
 static bool sat_set, blc_set, contrast_set, brightness_set, ccm_set, ccm_hw_set;
@@ -270,6 +274,10 @@ static void set_look(void)
 	if (!nr3d_set)
 		noise_default(&nr3d_cfg);
 	noise_update(&isp, &nr3d_cfg, gain);
+	if (!dpc_set)
+		dpc_default(&dpc_cfg);
+	blocks_update(&isp, &dpc_cfg, !apc_set || apc_cfg.bApcEn,
+		      !ltm_set || ltm_cfg.bLtmHwEn, gain);
 
 	l->sat = t->sat;
 	if (sat_set)
@@ -402,6 +410,7 @@ EXPORT FH_SINT32 API_ISP_Exit(FH_VOID)
 		sensor.cb->deinit();
 	sat_set = blc_set = contrast_set = brightness_set = false;
 	ccm_set = ccm_hw_set = nr3d_set = false;
+	dpc_set = apc_set = ltm_set = false;
 	mirrored = flipped = false;
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -789,6 +798,85 @@ EXPORT FH_SINT32 API_ISP_SetNr3dCfg(ISP_NR3D_CFG *pstNr3dCfg)
 	pthread_mutex_lock(&lock);
 	nr3d_cfg = *pstNr3dCfg;
 	nr3d_set = true;
+	pthread_mutex_unlock(&lock);
+	return 0;
+}
+
+/*
+ * Of the correction of wrong pixels, if the driver has it on: the enable, the
+ * mode and the thresholds by gain. ctrl_mode and the strength are only kept.
+ */
+EXPORT FH_SINT32 API_ISP_SetDynamicDpc(DYNAMIC_DPC_CFG *pstDynamicDpc)
+{
+	if (!pstDynamicDpc)
+		return FH_ERR_NULL_POINTER;
+	pthread_mutex_lock(&lock);
+	dpc_cfg = *pstDynamicDpc;
+	dpc_set = true;
+	pthread_mutex_unlock(&lock);
+	return 0;
+}
+
+EXPORT FH_SINT32 API_ISP_GetDynamicDpc(DYNAMIC_DPC_CFG *pstDynamicDpc)
+{
+	if (!pstDynamicDpc)
+		return FH_ERR_NULL_POINTER;
+	pthread_mutex_lock(&lock);
+	if (!dpc_set)
+		dpc_default(&dpc_cfg);
+	*pstDynamicDpc = dpc_cfg;
+	pthread_mutex_unlock(&lock);
+	return 0;
+}
+
+/* Of the sharpening, if the driver has it on: the enable */
+EXPORT FH_SINT32 API_ISP_SetApcCfg(ISP_APC_CFG *pstApcCfg)
+{
+	if (!pstApcCfg)
+		return FH_ERR_NULL_POINTER;
+	pthread_mutex_lock(&lock);
+	apc_cfg = *pstApcCfg;
+	apc_set = true;
+	pthread_mutex_unlock(&lock);
+	return 0;
+}
+
+EXPORT FH_SINT32 API_ISP_GetApcCfg(ISP_APC_CFG *pstApcCfg)
+{
+	if (!pstApcCfg)
+		return FH_ERR_NULL_POINTER;
+	pthread_mutex_lock(&lock);
+	if (!apc_set) {
+		memset(&apc_cfg, 0, sizeof(apc_cfg));
+		apc_cfg.bApcEn = 1;
+	}
+	*pstApcCfg = apc_cfg;
+	pthread_mutex_unlock(&lock);
+	return 0;
+}
+
+/* Of the tone mapping, if the driver has it on: the enable, bLtmHwEn */
+EXPORT FH_SINT32 API_ISP_SetLtmCfg(ISP_LTM_CFG *pstLtmCfg)
+{
+	if (!pstLtmCfg)
+		return FH_ERR_NULL_POINTER;
+	pthread_mutex_lock(&lock);
+	ltm_cfg = *pstLtmCfg;
+	ltm_set = true;
+	pthread_mutex_unlock(&lock);
+	return 0;
+}
+
+EXPORT FH_SINT32 API_ISP_GetLtmCfg(ISP_LTM_CFG *pstLtmCfg)
+{
+	if (!pstLtmCfg)
+		return FH_ERR_NULL_POINTER;
+	pthread_mutex_lock(&lock);
+	if (!ltm_set) {
+		memset(&ltm_cfg, 0, sizeof(ltm_cfg));
+		ltm_cfg.bLtmHwEn = 1;
+	}
+	*pstLtmCfg = ltm_cfg;
 	pthread_mutex_unlock(&lock);
 	return 0;
 }

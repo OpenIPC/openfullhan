@@ -45,6 +45,22 @@ struct isp_noise {
 	} cnr;
 };
 
+/* The blocks of blocks.c */
+struct isp_blocks {
+	struct {
+		unsigned int mode;	/* bit 0 light pixels, bit 1 dark ones */
+		bool pairs;		/* also two beside each other */
+		uint8_t light[2], dark[2];
+	} dpc;
+	struct {
+		uint8_t gain[2], limit[2];	/* detail and edge */
+	} apc;
+	struct {
+		bool bypass;
+		uint8_t detail[4];	/* above the mean and below, each dark and light */
+	} tone;
+};
+
 struct isp_look {
 	unsigned int bayer;
 	unsigned int dgain;		/* Q6 */
@@ -55,6 +71,7 @@ struct isp_look {
 	unsigned int contrast;		/* Q6 */
 	int brightness;
 	struct isp_noise noise;
+	struct isp_blocks blocks;
 };
 
 struct isp_sensor {
@@ -74,7 +91,7 @@ struct isp {
 
 	bool wanted, running;
 	struct isp_look look, applied;
-	uint32_t filters;		/* FH_ISP_NR_* */
+	uint32_t filters;		/* FH_ISP_NR_* and the others */
 	uint32_t begin;			/* the picture count at the start */
 	bool nr3d_mine;			/* the driver is done with its register */
 
@@ -103,6 +120,24 @@ void noise_default(ISP_NR3D_CFG *cfg);
 void noise_update(struct isp *isp, const ISP_NR3D_CFG *cfg, unsigned int gain);
 void noise_init(struct isp *isp);
 void noise_apply(struct isp *isp, bool all);
+
+/* Cells over so many points, for registers */
+struct isp_grid {
+	unsigned int cell, count, scale, shift;
+};
+
+struct isp_grid grid_of(unsigned int points, unsigned int wanted,
+			unsigned int least);
+void grid_write(struct isp *isp, unsigned int base, unsigned int second,
+		const struct isp_grid *x, const struct isp_grid *y,
+		const struct isp_grid *l);
+unsigned int at_gain(const uint8_t *map, unsigned int gain);
+
+void dpc_default(DYNAMIC_DPC_CFG *cfg);
+void blocks_update(struct isp *isp, const DYNAMIC_DPC_CFG *dpc,
+		   bool sharpen, bool tone, unsigned int gain);
+void blocks_init(struct isp *isp);
+void blocks_apply(struct isp *isp, bool all);
 
 void three_a_init(struct isp *isp, const struct isp_sensor *sensor);
 void three_a_config(struct isp *isp, const struct isp_sensor *sensor);

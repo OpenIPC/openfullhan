@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Wrong pixels, sharpening and local tone mapping, each for itself and only
+ * when the driver says so. The registers were read out of the vendor's
+ * program for the same chip; the sharpening is the FH8626V100's, at other
+ * addresses. The settings have not been looked at on a camera.
+ *
+ * Copyright (C) 2026 OpenIPC
+ */
+
+#include "fh_media_uapi.h"
+#include "isp.h"
+
+#define INPUT			0x028
+#define INPUT_TONE_BYPASS	(1u << 22)
+#define SIZE			0x138
+
+/* The lower a threshold, the more is taken for wrong */
+#define DPC_CTRL		0x1c0
+#define DPC_PAIRS		0x1
+#define DPC_MODE(m)		((m) << 1)
+#define DPC_MODE_MASK		0x7
+#define DPC_LIGHT0		0x1c4
+#define DPC_LIGHT1(n)		(0x1c8 + (n) * 4)
+#define DPC_DARK0		0x1d0
+#define DPC_DARK1(n)		(0x1d4 + (n) * 4)
+/* Against flicker, and a median mixed in: both off */
+#define DPC_FLICKER		0x1dc
+#define DPC_FLICKER_SLOPE	0x1e0
+#define DPC_MEDIAN		0x1e4
+#define DPC_MEDIAN_STRENGTH	0x1e8
+
+/* Detail, then edge: a filter, how much goes through it, and the limits */
+#define APC_GAIN		0xc2c
+#define APC_PATH(p, n)		(0xc30 + (p) * 0x20 + (n) * 4)
+#define APC_PATH_WORDS		8
+#define APC_LIMIT_WORD		6
+
+#define TONE_FIRST		0x594
+#define TONE_DETAIL		0x5f0
+#define TONE_GRID		0x604
+#define TONE_GRID_SECOND	0x20
+
+static const uint8_t dpc_light[GAIN_NODES] = {
+	96, 96, 80, 64, 56, 48, 40, 32, 28, 24, 24, 24,
+};
+static const uint8_t dpc_dark[GAIN_NODES] = {
+	128, 128, 112, 96, 80, 72, 64, 56, 48, 48, 48, 48,
+};
+/* Q6 of what the vendor's program starts with: less for noise */
+static const uint8_t tone_detail[GAIN_NODES] = {
+	64, 64, 60, 56, 48, 40, 32, 24, 20, 16, 16, 16,
+};
+
+static void wr(struct isp *isp, unsigned int reg, uint32_t val)
+{
+	isp->regs[reg / 4] = val;
+}
+
+static void update(struct isp *isp, unsigned int reg, uint32_t mask,
+		   uint32_t val)
+{
+	wr(isp, reg, (isp->regs[reg / 4] & ~mask) | val);
+}
+
+void dpc_default(DYNAMIC_DPC_CFG *cfg)
+{
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->bDpcEn = 1;
+	cfg->bGainMappingEn = 1;
+	cfg->u08DpcMode = 3;
+	memcpy(cfg->u08WhiteThr, dpc_light, sizeof(dpc_light));
+	memcpy(cfg->u08BlackThr, dpc_dark, sizeof(dpc_dark));
+	cfg->u08wdc = dpc_light[0];
+	cfg->u08bdc = dpc_dark[0];
+}
+
+void blocks_update(struct isp *isp, const DYNAMIC_DPC_CFG *dpc,
+		   bool sharpen, bool tone, unsigned int gain)
+{
+	static const uint8_t start[4] = { 0x80, 0x60, 0xe0, 0x80 };
+	struct isp_blocks *b = &isp->look.blocks;
+	const struct isp_tuning *t = &isp->tuning;
+	unsigned int i, scale = at_gain(tone_detail, gain);
+
+	/* Cleared, padding too: it is compared */
+	memset(b, 0, sizeof(*b));
+
+	b->dpc.mode = dpc->bDpcEn ? dpc->u08DpcMode & 3 : 0;
+	b->dpc.light[0] = dpc->bGainMappingEn ?
+			  at_gain(dpc->u08WhiteThr, gain) : dpc->u08wdc;
+	b->dpc.dark[0] = dpc->bGainMappingEn ?
+			 at_gain(dpc->u08BlackThr, gain) : dpc->u08bdc;
+	b->dpc.light[1] = b->dpc.light[0];
+	b->dpc.dark[1] = b->dpc.dark[0];
+	/* Noise has pairs of its own at a low gain */
+	b->dpc.pairs = gain >= 16 * 64;
+
+	for (i = 0; i < 2; i++) {
+		b->apc.gain[i] = sharpen ? t->apc.gain[i] : 0;
+		b->apc.limit[i] = t->apc.strength[i];
+	}
+
+	b->tone.bypass = !tone;
+	for (i = 0; i < 4; i++)
+		b->tone.detail[i] = (start[i] * scale + 32) / 64;
+}
+
+static void set_dpc(struct isp *isp)
+{
+	const struct isp_blocks *b = &isp->look.blocks;
+	unsigned int i;
+
+	wr(isp, DPC_LIGHT0, b->dpc.light[0] * 0x10001u);
+	wr(isp, DPC_DARK0, b->dpc.dark[0] * 0x10001u);
+	for (i = 0; i < 2; i++) {
+		wr(isp, DPC_LIGHT1(i), b->dpc.light[1] * 0x10001u);
+		wr(isp, DPC_DARK1(i), b->dpc.dark[1] * 0x10001u);
+	}
+	update(isp, DPC_CTRL, DPC_MODE_MASK, DPC_MODE(b->dpc.mode) |
+	       (b->dpc.pairs ? DPC_PAIRS : 0));
+}
+
+static void set_apc(struct isp *isp)
+{
+	const struct isp_blocks *b = &isp->look.blocks;
+	unsigned int i;
+
+	for (i = 0; i < 2; i++)
+		update(isp, APC_PATH(i, APC_LIMIT_WORD), 0xffff0000,
+		       b->apc.limit[i] * 0x01010000u);
+	wr(isp, APC_GAIN, b->apc.gain[0] | b->apc.gain[1] << 8);
+}
+
+static void set_tone(struct isp *isp)
+{
+	const struct isp_blocks *b = &isp->look.blocks;
+	const uint8_t *d = b->tone.detail;
+
+	update(isp, INPUT, INPUT_TONE_BYPASS,
+	       b->tone.bypass ? INPUT_TONE_BYPASS : 0);
+	wr(isp, TONE_DETAIL, d[0] | d[1] << 8 | d[2] << 16 |
+			     (uint32_t)d[3] << 24);
+}
+
+static void init_tone(struct isp *isp)
+{
+	/* From 0x594 to 0x5fc, as the vendor's program starts */
+	static const uint32_t first[] = {
+		0x00030303, 0x001400a0, 0x00fc0de0, 0x01f80c00,
+		0x00000334, 0x000003e6, 0x000000ff, 0x0006e034,
+		0x000c208f, 0x00163117, 0x0022e1c4, 0x003a829d,
+		0x000004a2, 0x2b211607, 0x514e4639, 0x061c394c,
+		0x00067017, 0x001340ab, 0x003b0263, 0x007a2589,
+		0x00d689b1, 0x00000f1e, 0x000000c7, 0x80e06080,
+		0x04006480, 0x04006480, 0x00b40d9a,
+	};
+	uint32_t size = isp->regs[SIZE / 4];
+	unsigned int width = size & 0xfff, height = size >> 16 & 0xfff, i;
+	struct isp_grid x, y, l;
+
+	for (i = 0; i < sizeof(first) / sizeof(first[0]); i++)
+		wr(isp, TONE_FIRST + i * 4, first[i]);
+	/* About 9 x 16 cells, and 8 levels: the driver's memory for them */
+	y = grid_of(height + 1, 8, height / 18 - 1);
+	x = grid_of(width + 1, 15, width / 18 - 1);
+	l = grid_of(0x3000, 7, 0x2fff / 22 - 1);
+	grid_write(isp, TONE_GRID, TONE_GRID_SECOND, &x, &y, &l);
+	wr(isp, 0x618, 0x3523120a);
+	wr(isp, 0x61c, 0x9b5e9b5b);
+	wr(isp, 0x620, 0xff);
+	wr(isp, 0x664, 0x00202200);
+	wr(isp, 0x668, 0);
+	wr(isp, 0x66c, 0x3f0);
+}
+
+static void init_apc(struct isp *isp)
+{
+	static const uint32_t path[2][APC_PATH_WORDS] = {
+		{ 0x00800404, 0x007f7f7f, 0, 0x03000000,
+		  0x0a140204, 0x0a141325, 0x1325, 0x03ff0004 },
+		{ 0x01000404, 0x7f7f7e7e, 0x0000007f, 0x04000000,
+		  0x0a140204, 0x0a141325, 0x1325, 0x03ff0000 },
+	};
+	unsigned int p, i;
+
+	for (p = 0; p < 2; p++)
+		for (i = 0; i < APC_PATH_WORDS; i++)
+			wr(isp, APC_PATH(p, i), path[p][i]);
+}
+
+/* For a stopped image processor, behind FH_ISP_PREPARE */
+void blocks_init(struct isp *isp)
+{
+	if (isp->filters & FH_ISP_TONE_MAPPING)
+		init_tone(isp);
+	if (isp->filters & FH_ISP_SHARPENING)
+		init_apc(isp);
+	if (isp->filters & FH_ISP_DEAD_PIXELS) {
+		wr(isp, DPC_FLICKER, 0);
+		wr(isp, DPC_FLICKER_SLOPE, 0x3ff);
+		wr(isp, DPC_MEDIAN, 0xffffffff);
+		wr(isp, DPC_MEDIAN_STRENGTH, 0);
+	}
+}
+
+void blocks_apply(struct isp *isp, bool all)
+{
+	const struct isp_blocks *b = &isp->look.blocks;
+	const struct isp_blocks *old = &isp->applied.blocks;
+
+	if (isp->filters & FH_ISP_DEAD_PIXELS &&
+	    (all || memcmp(&b->dpc, &old->dpc, sizeof(b->dpc))))
+		set_dpc(isp);
+	if (isp->filters & FH_ISP_SHARPENING &&
+	    (all || memcmp(&b->apc, &old->apc, sizeof(b->apc))))
+		set_apc(isp);
+	if (isp->filters & FH_ISP_TONE_MAPPING &&
+	    (all || memcmp(&b->tone, &old->tone, sizeof(b->tone))))
+		set_tone(isp);
+}

@@ -163,6 +163,9 @@ static void settled(const char *name, int target)
 int main(int argc, char **argv)
 {
 	ISP_AWB_GAIN held;
+	DYNAMIC_DPC_CFG dpc;
+	ISP_LTM_CFG ltm;
+	ISP_APC_CFG apc;
 	ISP_NR3D_CFG nr;
 	struct isp_sensor_if *(*create)(void);
 	FH_UINT32 *bayer, addr, size;
@@ -276,6 +279,19 @@ int main(int argc, char **argv)
 	run("let go", 1);
 	nr.bNR3DEn = 1;
 	CHECK(API_ISP_SetNr3dCfg(&nr));
+
+	/* The blocks that are off unless the driver has them on */
+	CHECK(!API_ISP_SetDynamicDpc(NULL));
+	CHECK(API_ISP_GetDynamicDpc(&dpc) || !dpc.bDpcEn);
+	CHECK(API_ISP_GetApcCfg(&apc) || !apc.bApcEn);
+	CHECK(API_ISP_GetLtmCfg(&ltm) || !ltm.bLtmHwEn);
+	dpc.bDpcEn = apc.bApcEn = ltm.bLtmHwEn = 0;
+	CHECK(API_ISP_SetDynamicDpc(&dpc) || API_ISP_SetApcCfg(&apc) ||
+	      API_ISP_SetLtmCfg(&ltm));
+	run("let go", 1);
+	dpc.bDpcEn = apc.bApcEn = ltm.bLtmHwEn = 1;
+	CHECK(API_ISP_SetDynamicDpc(&dpc) || API_ISP_SetApcCfg(&apc) ||
+	      API_ISP_SetLtmCfg(&ltm));
 	run("let go", 1);
 	settled("let go", 116);
 	CHECK(API_ISP_DetectPicSize());

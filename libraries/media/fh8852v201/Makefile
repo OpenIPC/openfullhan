@@ -14,7 +14,7 @@ libdsp-objs := dsp/vpss.o dsp/venc.o dsp/sets.o \
 	common/dsp/sys.o common/dsp/h264.o common/dsp/jpeg.o \
 	common/dsp/rc.o common/dsp/bgm.o
 libvmm-objs := vmm/vmm.o
-libisp-objs := isp/api.o isp/3a.o isp/regs.o isp/noise.o common/isp/3a/ae-controller.o \
+libisp-objs := isp/api.o isp/3a.o isp/regs.o isp/noise.o isp/blocks.o common/isp/3a/ae-controller.o \
 	common/isp/3a/awb-controller.o common/isp/3a/isp-tuning.o
 libispcore-objs := ispcore/ispcore.o
 libmipi-objs := mipi/mipi.o

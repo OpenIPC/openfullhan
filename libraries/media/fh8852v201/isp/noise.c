@@ -27,11 +27,13 @@
 #define NR3D_MOTION		0x278
 #define NR3D_CURVE(n)		(0x27c + (n) * 4)
 #define NR3D_CURVE_POINTS	27
-#define NR3D_GRID_COUNT(n)	(0x2ac + (n) * 0x24)
-#define NR3D_GRID_CELL(n)	(0x2b0 + (n) * 0x24)
-#define NR3D_GRID_LEVEL(n)	(0x2b4 + (n) * 0x24)
-#define NR3D_GRID_SCALE_XY	0x2b8
-#define NR3D_GRID_SCALE_L	0x2bc
+#define NR3D_GRID		0x2ac
+#define NR3D_GRID_SECOND	0x24
+#define GRID_COUNT		0x00
+#define GRID_CELL		0x04
+#define GRID_LEVEL		0x08
+#define GRID_SCALE_XY		0x0c
+#define GRID_SCALE_L		0x10
 #define NR3D_WEIGHT(n)		(0x2c0 + (n) * 4)
 
 #define NR2D_CTRL		0x400
@@ -69,7 +71,7 @@ static uint32_t min_u32(uint32_t a, uint32_t b)
 }
 
 /* Between the nodes, which are gains of 1, 2, 4 and so on; Q6 */
-static unsigned int at_gain(const uint8_t *map, unsigned int gain)
+unsigned int at_gain(const uint8_t *map, unsigned int gain)
 {
 	unsigned int node = 25 - __builtin_clz(gain), base = 64 << node;
 
@@ -154,19 +156,15 @@ static void set_curve(struct isp *isp, unsigned int index)
 					   p[i + 2] << 20);
 }
 
-struct grid {
-	unsigned int cell, count, scale, shift;
-};
-
 /*
  * Cells of an even size over so many points: about the number wanted, not
  * under a least size, and the last one not too narrow. The scale is one
  * over a cell, with the shift.
  */
-static struct grid grid_of(unsigned int points, unsigned int wanted,
-			   unsigned int least)
+struct isp_grid grid_of(unsigned int points, unsigned int wanted,
+			unsigned int least)
 {
-	struct grid g;
+	struct isp_grid g;
 	unsigned int log2, last;
 
 	g.cell = min_u32((points - 1) / wanted, (points - 1) / 2);
@@ -188,27 +186,38 @@ static struct grid grid_of(unsigned int points, unsigned int wanted,
 	return g;
 }
 
+/* Two sets of the same, and what goes from a point to its cell */
+void grid_write(struct isp *isp, unsigned int base, unsigned int second,
+		const struct isp_grid *x, const struct isp_grid *y,
+		const struct isp_grid *l)
+{
+	unsigned int i;
+
+	for (i = 0; i < 2; i++) {
+		unsigned int reg = base + i * second;
+
+		wr(isp, reg + GRID_COUNT, y->count | x->count << 8 |
+					  l->count << 16);
+		wr(isp, reg + GRID_CELL, (y->cell - 1) | (x->cell - 1) << 16);
+		wr(isp, reg + GRID_LEVEL, l->cell - 1);
+	}
+	wr(isp, base + GRID_SCALE_XY, y->scale | y->shift << 10 |
+				      x->scale << 16 | x->shift << 26);
+	wr(isp, base + GRID_SCALE_L, l->scale | l->shift << 10);
+}
+
 static void set_grid(struct isp *isp)
 {
 	uint32_t size = isp->regs[SIZE / 4];
 	unsigned int width = (size & 0xfff) + 1;
 	unsigned int height = (size >> 16 & 0xfff) + 1;
-	struct grid x, y, l;
-	unsigned int i;
+	struct isp_grid x, y, l;
 
 	/* No more than 32 cells, and 16 levels: the driver's memory for them */
 	y = grid_of(height, 13, height < 221 ? 7 : height * 10 / 315);
 	x = grid_of(width, 23, width < 221 ? 7 : width * 10 / 315);
 	l = grid_of(1024, 5, 66);
-	for (i = 0; i < 2; i++) {
-		wr(isp, NR3D_GRID_COUNT(i), y.count | x.count << 8 |
-					    l.count << 16);
-		wr(isp, NR3D_GRID_CELL(i), (y.cell - 1) | (x.cell - 1) << 16);
-		wr(isp, NR3D_GRID_LEVEL(i), l.cell - 1);
-	}
-	wr(isp, NR3D_GRID_SCALE_XY, y.scale | y.shift << 10 | x.scale << 16 |
-				    x.shift << 26);
-	wr(isp, NR3D_GRID_SCALE_L, l.scale | l.shift << 10);
+	grid_write(isp, NR3D_GRID, NR3D_GRID_SECOND, &x, &y, &l);
 }
 
 /* Its shift takes the number of points to a million at most */
@@ -297,7 +306,7 @@ void noise_init(struct isp *isp)
 	unsigned int i;
 
 	isp->nr3d_mine = false;
-	if (!isp->filters)
+	if (!(isp->filters & FH_ISP_NR_SPATIAL))
 		return;
 
 	if (isp->filters & FH_ISP_NR_TEMPORAL) {
@@ -326,7 +335,7 @@ void noise_apply(struct isp *isp, bool all)
 	const struct isp_noise *old = &isp->applied.noise;
 	unsigned int i;
 
-	if (!isp->filters)
+	if (!(isp->filters & FH_ISP_NR_SPATIAL))
 		return;
 	set_nr3d(isp, all);
 	if (all || n->nr2d != old->nr2d)

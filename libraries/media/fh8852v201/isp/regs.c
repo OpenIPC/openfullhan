@@ -7,6 +7,7 @@
  */
 #include <math.h>
 
+#include "fh_media_uapi.h"
 #include "isp.h"
 
 #define INPUT			0x028
@@ -88,13 +89,15 @@ void regs_apply(struct isp *isp, bool all)
 			wr(isp, CCM + 2 * i, (l->ccm[i] & 0x1fff) |
 			   (uint32_t)(l->ccm[i + 1] & 0x1fff) << 16);
 	if (all || l->sat != old->sat)
-		wr(isp, SATURATION, min_u32(l->sat * 4, SATURATION_MAX));
+		wr(isp, SATURATION, min_u32(l->sat * 4, SATURATION_MAX) *
+		   (isp->filters & FH_ISP_TONE_MAPPING ? 0x10001 : 1));
 	if (all || l->contrast != old->contrast ||
 	    l->brightness != old->brightness)
 		update(isp, YC_ADJUST, YC_ADJUST_MASK,
 		       min_u32(l->contrast, 0x3ff) |
 		       (uint32_t)(l->brightness & 0xff) << 16);
 	noise_apply(isp, all);
+	blocks_apply(isp, all);
 	isp->applied = *l;
 }
 
@@ -110,6 +113,7 @@ void regs_init(struct isp *isp)
 	for (i = 0; i < GAMMA_POINTS; i += 2)
 		wr(isp, GAMMA + 2 * i, p[i] | p[i + 1] << 16);
 	noise_init(isp);
+	blocks_init(isp);
 	regs_stats_slot(isp, 0);
 	regs_apply(isp, true);
 }
