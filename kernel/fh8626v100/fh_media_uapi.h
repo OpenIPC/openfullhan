@@ -269,14 +269,18 @@ struct fh_bgm_state {
  */
 #define FH_ISP_PREPARE		_IO('F', 0x26)
 /*
- * FH8852V201: the noise filters there are until the next FH_ISP_PREPARE, by
- * the module's noise_filter. The temporal one is bypassed for the first
+ * FH8852V201: the noise filters and the other blocks there are until the next
+ * FH_ISP_PREPARE, by the module's noise_filter, tone_mapping, sharpening and
+ * dead_pixels. The temporal filter is bypassed for the first
  * pictures, and FH_ISP_NR_PICTURES after the start its register is the
  * caller's.
  */
 #define FH_ISP_NR_SPATIAL	(1 << 0)
 #define FH_ISP_NR_TEMPORAL	(1 << 1)
 #define FH_ISP_NR_PICTURES	6
+#define FH_ISP_TONE_MAPPING	(1 << 2)
+#define FH_ISP_SHARPENING	(1 << 3)
+#define FH_ISP_DEAD_PIXELS	(1 << 4)
 #define FH_ISP_FILTERS		_IOR('F', 0x27, __u32)
 #define FH_VPU_INPUT		_IOW('F', 0x30, struct fh_vpu_input)
 #define FH_VPU_CHANNEL		_IOWR('F', 0x31, struct fh_vpu_channel)
