@@ -114,8 +114,7 @@ static void set_curve(struct isp *isp, unsigned int reg, const uint32_t *points,
 
 static void set_gamma(struct isp *isp)
 {
-	const uint16_t *luma = isp->tuning.gc1054 ? isp_tuning_gamma_y :
-			       isp_gamma_y;
+	const uint16_t *luma = isp_tuning_gamma_y;
 	unsigned int i, bank;
 
 	for (i = 0; i < ISP_GAMMA_WORDS; i++) {

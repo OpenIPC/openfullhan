@@ -12,6 +12,7 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mfd/syscon.h>
@@ -69,6 +70,7 @@ struct fh_isp {
 	struct clk_bulk_data isp_clks[2];
 	struct clk_bulk_data csi_clks[NUM_CSI_CLKS];
 	struct clk *cis;
+	struct gpio_desc *sensor_reset;
 	int irq;
 
 	/* Starts and stops */
@@ -185,29 +187,39 @@ static int fh_csi_start(struct fh_media_file *file, void __user *arg)
 	return 0;
 }
 
-static int fh_csi_clock(struct fh_isp *isp, void __user *arg)
+static int fh_csi_clock(struct fh_media_file *file, void __user *arg)
 {
+	struct fh_isp *isp = file->media->isp;
 	u32 rate;
 	int ret;
 
 	if (get_user(rate, (u32 __user *)arg))
 		return -EFAULT;
+	if (isp->csi_owner && isp->csi_owner != file)
+		return -EBUSY;
 
-	if (rate) {
-		ret = clk_set_rate(isp->cis, rate);
-		if (ret)
-			return ret;
-	}
-	if (isp->cis_on == !!rate)
+	if (!rate) {
+		if (isp->cis_on)
+			clk_disable_unprepare(isp->cis);
+		isp->cis_on = false;
 		return 0;
-	if (rate) {
+	}
+
+	ret = clk_set_rate(isp->cis, rate);
+	if (ret)
+		return ret;
+	if (!isp->cis_on) {
 		ret = clk_prepare_enable(isp->cis);
 		if (ret)
 			return ret;
-	} else {
-		clk_disable_unprepare(isp->cis);
+		isp->cis_on = true;
 	}
-	isp->cis_on = !!rate;
+	if (isp->sensor_reset) {
+		gpiod_set_value_cansleep(isp->sensor_reset, 1);
+		usleep_range(1000, 2000);
+		gpiod_set_value_cansleep(isp->sensor_reset, 0);
+		usleep_range(5000, 10000);
+	}
 
 	return 0;
 }
@@ -310,7 +322,7 @@ long fh_isp_ioctl(struct fh_media_file *file, unsigned int cmd,
 	mutex_lock(&isp->lock);
 	switch (cmd) {
 	case FH_CSI_CLOCK:
-		ret = fh_csi_clock(isp, arg);
+		ret = fh_csi_clock(file, arg);
 		break;
 	case FH_CSI_START:
 		ret = fh_csi_start(file, arg);
@@ -391,6 +403,11 @@ int fh_isp_probe(struct fh_media *media, struct platform_device *pdev)
 	isp->cis = devm_clk_get(dev, "cis");
 	if (IS_ERR(isp->cis))
 		return PTR_ERR(isp->cis);
+	isp->sensor_reset = devm_gpiod_get_optional(dev, "sensor-reset",
+						    GPIOD_OUT_LOW);
+	if (IS_ERR(isp->sensor_reset))
+		return dev_err_probe(dev, PTR_ERR(isp->sensor_reset),
+				     "no sensor reset line\n");
 
 	isp->irq = platform_get_irq_byname(pdev, "isp");
 	if (isp->irq < 0)

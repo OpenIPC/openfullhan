@@ -33,6 +33,7 @@
 } while (0)
 
 static volatile int stop;
+static int full_hd;		/* a GC2053, not a GC1054 */
 static unsigned int rounds, failures;
 
 static double now(void)
@@ -71,7 +72,7 @@ static void sensor_open(const char *path)
 
 static void encoder_open(int w, int h, int kbits)
 {
-	FH_VPU_SIZE vi = { { 1280, 720 } };
+	FH_VPU_SIZE vi = { { full_hd ? 1920 : 1280, full_hd ? 1080 : 720 } };
 	FH_VENC_CHN_CAP cap = { FH_NORMAL_H264, { w, h }, 0 };
 	FH_VPU_CHN_CONFIG vpu = { { w, h } };
 	FH_VENC_CHN_CONFIG cfg = { 0 };
@@ -191,6 +192,7 @@ int main(int argc, char **argv)
 	out = fopen(argv[3] + at, "wb");
 	setvbuf(stdout, NULL, _IONBF, 0);
 
+	full_hd = !!strstr(argv[1], "gc2053");
 	encoder_open(w, h, kbits);
 	if (argc == 5) {
 		char path[64];
@@ -199,11 +201,11 @@ int main(int argc, char **argv)
 		mjpg = fopen(path, "wb");
 		mjpeg_open();
 	}
-	CHECK(API_ISP_MemInit(1280, 720));
+	CHECK(API_ISP_MemInit(full_hd ? 1920 : 1280, full_hd ? 1080 : 720));
 	CHECK(API_ISP_GetBinAddr(&addr, &size));
 	sensor_open(argv[1]);
 	CHECK(API_ISP_SensorInit());
-	CHECK(API_ISP_SetSensorFmt(FORMAT_720P25));
+	CHECK(API_ISP_SetSensorFmt(full_hd ? FORMAT_1080P25 : FORMAT_720P25));
 	CHECK(API_ISP_Init());
 	CHECK(API_ISP_LoadIspParam((char *)&addr));
 	CHECK(pthread_create(&thread, NULL, isp_thread, NULL));
@@ -225,7 +227,8 @@ int main(int argc, char **argv)
 			CHECK(FHAdv_Isp_SetMirrorAndflip(1, 0));
 			restarted = 1;
 		}
-		if (mjpg && stills < 6 && now() - start > 2 + stills / 4.0) {
+		if (mjpg && stills < (h % 16 ? 3 : 6) &&
+		    now() - start > 2 + stills / 4.0) {
 			static const int qp[] = { 0, 50, 98, 50, 50, 50 };
 
 			still(argv[4], w, h, qp[stills],

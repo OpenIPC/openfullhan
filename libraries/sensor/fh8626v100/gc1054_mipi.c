@@ -155,16 +155,17 @@ static FH_VOID reset(FH_VOID)
 {
 }
 
-static FH_SINT32 deinit(FH_VOID)
-{
-	i2c_close();
-	return 0;
-}
-
 static FH_SINT32 stream(int on)
 {
 	return i2c_write(0xfe, 3) || i2c_write(0x10, on ? 0x90 : 0) ||
 	       i2c_write(0xfe, 0) ? -1 : 0;
+}
+
+static FH_SINT32 deinit(FH_VOID)
+{
+	stream(0);
+	i2c_close();
+	return 0;
 }
 
 static FH_SINT32 kick(FH_VOID)
