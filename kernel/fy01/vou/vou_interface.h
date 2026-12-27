@@ -221,14 +221,54 @@ typedef struct {
 //VOU_CMD_SET_CLIP_INFO
     //arg: vou_clip_info_t
 
-//VOU_CMD_SET_Y2R_MATRIX
-    //arg: y2r_matrix_t
-
 //VOU_CMD_SET_TVE_INFO
     //arg: tve_clamp_info_t
 
 //VOU_CMD_SET_HDMI_INFO
     //arg: vou_hdmi_info_t
+
+typedef struct {
+	vou_dev_idx_e devId;
+	vou_sync_info_t sync;
+} vou_custom_sync_t;
+
+//VOU_CMD_SET_CUSTOM_SYNC_INFO: a timing that is not in the table, instead of VOU_CMD_SET_DEV_OUTPUT_INFO
+    //arg: vou_custom_sync_t
+
+typedef struct {
+	vou_dev_idx_e devId;
+	uint8_t eb;
+} vou_hdmi_ctrl_t;
+
+//VOU_CMD_HDMI_VO_CONTROL: only while the device is on
+    //arg: vou_hdmi_ctrl_t
+
+typedef struct {
+	vou_dev_idx_e devId;
+	uint8_t eb; // 0: the default matrix
+	y2r_matrix_t matrix;
+} vou_y2r_cfg_t;
+
+//VOU_CMD_SET_Y2R_MATRIX, VOU_CMD_GET_Y2R_MATRIX
+    //arg: vou_y2r_cfg_t
+
+typedef struct {
+	vou_dev_idx_e devId;
+	uint8_t data[256];
+} vou_hdmi_edid_t;
+
+//VOU_CMD_GET_HDMI_EDID
+    //arg: vou_hdmi_edid_t
+
+typedef struct {
+	vou_dev_idx_e devId;
+	uint8_t hsync;
+	uint8_t vsync;
+	uint8_t de;
+} vou_hdmi_pol_t;
+
+//VOU_CMD_SET_HDMI_POL
+    //arg: vou_hdmi_pol_t
 
 typedef enum {
 	VOU_CMD_ENABLE = 0,
@@ -255,6 +295,12 @@ typedef enum {
 	VOU_CMD_EXTRA_SET_CURSOR_POS, // EXTRA cmd type, VOU_CMD_EXTRA_SET_CURSOR_POS = VOU_CMD_SET_GUI_LAYER_INFO + VOU_CMD_REFRESH_LAYER, move hc image partly out of frame region is permitted
 	VOU_CMD_EXTRA_SET_ZOOM_INFO,// EXTRA cmd type, override image buffer roi info, can also be applied to layers without scaler, just make sure crop size is equal to layer size
 	VOU_CMD_SET_HDMI_AUTO_SAMPLE_RATE,
+	VOU_CMD_SET_CUSTOM_SYNC_INFO,
+	VOU_CMD_HDMI_VO_CONTROL,
+	VOU_CMD_SET_Y2R_MATRIX,
+	VOU_CMD_GET_Y2R_MATRIX,
+	VOU_CMD_GET_HDMI_EDID,
+	VOU_CMD_SET_HDMI_POL,
 	VOU_CMD_NUM,
 } vou_cmd_e;
 
@@ -265,4 +311,8 @@ int irq_shadow_done_handler(vou_cfg_t *context, vou_dev_idx_e devId);
 int irq_err_handler(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t irqBits);
 vou_error_type_e vou_one_time_prepare(vou_cfg_t *context);
 vou_error_type_e vou_one_time_destroy(vou_cfg_t *context);
+void vou_restart_context(vou_cfg_t *context, vou_dev_idx_e devId);
+
+// in vou_disp.c. An error interrupt has come; false: leave the device as it is
+bool vo_hw_error(uint32_t devId, uint32_t irqBits);
 #endif

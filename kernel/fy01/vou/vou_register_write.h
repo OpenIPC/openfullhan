@@ -33,7 +33,9 @@ void set_image_block(vou_cfg_t *context, vou_dev_idx_e devId, vou_layer_idx_e la
 void set_image_block_csc(vou_cfg_t *context, vou_dev_idx_e devId, vou_layer_idx_e layerId);
 void set_gui_layer(vou_cfg_t *context, vou_dev_idx_e devId, vou_layer_idx_e layerId);
 void set_vou_hdmi_cfg(vou_cfg_t *context);
-void set_hdmi_cfg(vou_cfg_t *context);
+void set_hdmi_cfg(vou_cfg_t *context, bool eb);
+void set_vga_cfg(vou_cfg_t *context);
+int get_hdmi_edid(vou_cfg_t *context, uint8_t *data, int len);
 uint32_t set_wbc(vou_cfg_t *context, vou_dev_idx_e devId);
 void set_scalar_coef(vou_cfg_t *context, vou_dev_idx_e devId, vou_sc_idx_e sidx);
 vou_yuv_layer_t *_get_yuv_layer(vou_cfg_t *context, vou_dev_idx_e devId, vou_layer_idx_e layerId);

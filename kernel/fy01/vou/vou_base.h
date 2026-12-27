@@ -143,6 +143,7 @@ typedef enum {
 	HDMI_AUDIO_SAMPLE_RATE_DISABLE = 0,
 	HDMI_AUDIO_SAMPLE_RATE_32K,
 	HDMI_AUDIO_SAMPLE_RATE_48K,
+	HDMI_AUDIO_SAMPLE_RATE_44K1,
 } hdmi_audio_sample_rate_e;
 
 typedef enum {

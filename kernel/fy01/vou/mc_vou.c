@@ -6,12 +6,34 @@
 #include "vou_register_define.h"
 #include "example.h"
 #include "mc_vou.h"
+#include "vou_mpp.h"
+
+/* Molchip's names; userspace scripts pass them to insmod */
+int vo_restore = 1;
+module_param_named(restore, vo_restore, int, 0644);
+MODULE_PARM_DESC(restore, "restart a device after an error, 0: stop it");
+
+int vo_buf_len = 1;
+module_param_named(u32BufLenB, vo_buf_len, int, 0644);
+MODULE_PARM_DESC(u32BufLenB, "canvases of a layer that is composed in memory");
+
+int vo_map_alpha0;
+module_param_named(s32MapAlpha0, vo_map_alpha0, int, 0644);
+MODULE_PARM_DESC(s32MapAlpha0, "ARGB1555: the alpha bit 0 is opaque, not 1");
+
+int vo_depth_max = 8;
+module_param_named(u32DepthMax, vo_depth_max, int, 0644);
+MODULE_PARM_DESC(u32DepthMax, "upper limit for the depth of a layer");
+
+static int vo_spy;
+module_param_named(spy, vo_spy, int, 0644);
+MODULE_PARM_DESC(spy, "accepted for compatibility, does nothing");
 
 union _VOU_CHN_INT_STS_tag shadowdone = {
 	.mBits.reg_update_done = 1
 };
 
-void vou_tasklet_trigger(struct mc_vou_t *mc_vou, uint8_t devId, uint32_t irqBits)
+static void vou_tasklet_trigger(struct mc_vou_t *mc_vou, uint8_t devId, uint32_t irqBits)
 {
 	unsigned long irq_flags;
 
@@ -22,7 +44,7 @@ void vou_tasklet_trigger(struct mc_vou_t *mc_vou, uint8_t devId, uint32_t irqBit
 	tasklet_hi_schedule(&mc_vou->tasklet_info.tasklet[devId]);
 }
 
-void vou_tasklet_func(struct mc_vou_t *mc_vou, uint8_t devId)
+static void vou_tasklet_func(struct mc_vou_t *mc_vou, uint8_t devId)
 {
 	uint32_t irqBits;
 	unsigned long irq_flags;
@@ -39,19 +61,19 @@ void vou_tasklet_func(struct mc_vou_t *mc_vou, uint8_t devId)
 		irq_err_handler(&mc_vou->context, devId, irqBits);
 }
 
-void vou_dhd_tasklet_func(unsigned long data)
+static void vou_dhd_tasklet_func(unsigned long data)
 {
 	struct mc_vou_t *mc_vou = (struct mc_vou_t *)data;
 	vou_tasklet_func(mc_vou, VOU_DEV_IDX_DHD);
 }
 
-void vou_dsd_tasklet_func(unsigned long data)
+static void vou_dsd_tasklet_func(unsigned long data)
 {
 	struct mc_vou_t *mc_vou = (struct mc_vou_t *)data;
 	vou_tasklet_func(mc_vou, VOU_DEV_IDX_DSD);
 }
 
-int vou_init_tasklet(struct mc_vou_t *mc_vou)
+static int vou_init_tasklet(struct mc_vou_t *mc_vou)
 {
 	int i;
 	for(i=0;i<VOU_DEV_IDX_NUM;i++){
@@ -64,11 +86,10 @@ int vou_init_tasklet(struct mc_vou_t *mc_vou)
 	return 0;
 }
 
-int vou_deinit_tasklet(struct mc_vou_t *mc_vou)
+static int vou_deinit_tasklet(struct mc_vou_t *mc_vou)
 {
 	int i;
 	for(i=0;i<VOU_DEV_IDX_NUM;i++){
-		spin_lock_init(&mc_vou->tasklet_info.lock[i]);
 		tasklet_kill(&mc_vou->tasklet_info.tasklet[i]);
 	}
 	return 0;
@@ -115,15 +136,15 @@ struct platform_device *g_pdev;
 static ssize_t debugfs_vou_write(struct file *file, const char __user *buf, size_t size, loff_t *ppos)
 {
 	char cmd[10];
-	int ret;
 	memset(cmd, 0, sizeof(cmd));
 	if(size > sizeof(cmd)){
 		printe("debugfs_vou_write, echo para too large\n");
-		return 1;
+		return -EINVAL;
 	}
-	ret = copy_from_user(cmd, buf, size);
-	if(0 > ret)
-		return 0;
+	if (copy_from_user(cmd, buf, size))
+		return -EFAULT;
+	if (!vo_test_begin())
+		return -EBUSY;
 	if (cmd[0] == 'r') {
 		printx("starting vou test example\n");
 		example(g_pdev);
@@ -136,12 +157,25 @@ static ssize_t debugfs_vou_write(struct file *file, const char __user *buf, size
 		printx("starting vou test pattern: 4k color block\n");
 		testp4k(g_pdev);
 	}
-	return 1;
+	vo_test_end();
+	return size;
 }
 
 static const struct file_operations vou_dbg_operations = {
+	.owner = THIS_MODULE,
 	.write = debugfs_vou_write,
 };
+
+static void mc_vou_quiesce(struct mc_vou_t *mc_vou)
+{
+	if (mc_vou->context.regbase.irq_dhd > 0)
+		devm_free_irq(mc_vou->dev, mc_vou->context.regbase.irq_dhd, mc_vou);
+	if (mc_vou->context.regbase.irq_dsd > 0)
+		devm_free_irq(mc_vou->dev, mc_vou->context.regbase.irq_dsd, mc_vou);
+	vou_deinit_tasklet(mc_vou);
+	vou_one_time_destroy(&mc_vou->context);
+	mutex_destroy(&mc_vou->mutex);
+}
 
 static int mc_vou_probe(struct platform_device *pdev)
 {
@@ -180,6 +214,10 @@ static int mc_vou_probe(struct platform_device *pdev)
 	mc_vou->context.regbase.vioapb = devm_ioremap(dev, REG_VIO_APB_REG_BASE, 0x100);
 	dev_info(dev, "reg clk %p\n", mc_vou->context.regbase.vioapb);
 
+	if (!mc_vou->context.regbase.topapb || !mc_vou->context.regbase.topclk ||
+			!mc_vou->context.regbase.analog || !mc_vou->context.regbase.vioapb)
+		return -ENOMEM;
+
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
 	mc_vou->context.regbase.cvbs = devm_ioremap_resource(dev, res);
 	if (IS_ERR((__force void *)mc_vou->context.regbase.cvbs))
@@ -190,9 +228,15 @@ static int mc_vou_probe(struct platform_device *pdev)
 	dev_info(dev, "reg hdmi %p\n", mc_vou->context.regbase.hdmi);
 
 	mc_vou->context.regbase.qos = devm_ioremap(dev, REG_VOU_QOS_BASE, 0x100);
-	dev_info(dev, "reg qos %p\n", mc_vou->context.regbase.hdmi);
+	dev_info(dev, "reg qos %p\n", mc_vou->context.regbase.qos);
+	if (!mc_vou->context.regbase.hdmi || !mc_vou->context.regbase.qos)
+		return -ENOMEM;
 
+	// everything that the interrupt handler uses, before the interrupts
 	mutex_init(&mc_vou->mutex);
+	vou_one_time_prepare(&mc_vou->context);
+	vou_init_tasklet(mc_vou);
+	platform_set_drvdata(pdev, mc_vou);
 
 	ret = platform_get_irq(pdev, 0);
 	if (ret < 0)
@@ -201,6 +245,7 @@ static int mc_vou_probe(struct platform_device *pdev)
 	ret = devm_request_irq(dev, mc_vou->context.regbase.irq_dhd, vou_irq_handler, 0,
 			pdev->name, mc_vou);
 	if (ret) {
+		mc_vou->context.regbase.irq_dhd = 0;
 		dev_err(dev, "failed to request irq_dhd\n");
 		printe(KERN_ERR "failed to request irq_dhd\n");
 		goto exit;
@@ -213,12 +258,15 @@ static int mc_vou_probe(struct platform_device *pdev)
 	ret = devm_request_irq(dev, mc_vou->context.regbase.irq_dsd, vou_irq_handler, 0,
 			pdev->name, mc_vou);
 	if (ret) {
+		mc_vou->context.regbase.irq_dsd = 0;
 		dev_err(dev, "failed to request irq_dsd\n");
 		printe(KERN_ERR "failed to request irq_dsd\n");
 		goto exit;
 	}
 
-	vou_one_time_prepare(&mc_vou->context);
+	ret = vo_mpp_init(pdev);
+	if (ret)
+		goto exit;
 
 	/* create debugfs for LLD driver test */
 	mc_vou->debugfs_dir= debugfs_create_dir("vou", 0);
@@ -228,10 +276,7 @@ static int mc_vou_probe(struct platform_device *pdev)
 //	debugfs_create_x32("para", 0777, mc_vou->debugfs_dir, &vou_dbgfs_para);
 	debugfs_create_file("ctrl", S_IFREG | S_IRUGO, mc_vou->debugfs_dir, NULL, &vou_dbg_operations);
 
-	vou_init_tasklet(mc_vou);
-
-	platform_set_drvdata(pdev, mc_vou);
-
+	printk(KERN_INFO "load vou.ko OK!\n");
 //	dev_info(dev, "probe done\n");
 
 //	example(g_pdev);
@@ -239,9 +284,7 @@ static int mc_vou_probe(struct platform_device *pdev)
 	return 0;
 
 exit:
-	vou_deinit_tasklet(mc_vou);
-	mutex_destroy(&mc_vou->mutex);
-	debugfs_remove(mc_vou->debugfs_dir);
+	mc_vou_quiesce(mc_vou);
 	return ret;
 }
 
@@ -251,14 +294,10 @@ static void mc_vou_remove(struct platform_device *pdev)
 
 	printe(KERN_INFO "mc_vou_remove\n");
 
-	vou_deinit_tasklet(mc_vou);
-	mutex_destroy(&mc_vou->mutex);
-
-	vou_one_time_destroy(&mc_vou->context);
-
 	debugfs_remove(mc_vou->debugfs_dir);
-
-	devm_kfree(&pdev->dev, mc_vou);
+	vo_mpp_exit();
+	mc_vou_quiesce(mc_vou);
+	printk(KERN_INFO "unload vou.ko OK!\n");
 }
 
 static const struct of_device_id mc_vou_match[] = {
@@ -294,7 +333,7 @@ module_exit(mc_vou_exit);
 //module_platform_driver(mc_vou_driver);
 //MODULE_LICENSE("Dual BSD/GPL");
 MODULE_LICENSE("GPL v2");
-MODULE_DESCRIPTION("Molchip VOU driver");
+MODULE_DESCRIPTION("fy01-vou driver");
 MODULE_ALIAS("vou module");
 
 

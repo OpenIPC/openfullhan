@@ -48,7 +48,7 @@ void vou_dev_init_regbufdata(vou_cfg_t *context, vou_dev_idx_e devId)
 }
 #endif
 
-void _vou_dev_write_register(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t offset, uint32_t value)
+static void _vou_dev_write_register(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t offset, uint32_t value)
 {
 	uint32_t chn_base[VOU_DEV_IDX_NUM] = {
 		DHD_CHN_BASE,
@@ -75,7 +75,7 @@ void _vou_dev_write_register(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t o
 	vou_write_register(&context->regbase, chn_base[devId], offset, value);
 }
 
-uint32_t _vou_dev_read_register(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t offset)
+static uint32_t _vou_dev_read_register(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t offset)
 {
 	uint32_t chn_base[VOU_DEV_IDX_NUM] = {
 		DHD_CHN_BASE,
@@ -117,11 +117,55 @@ vou_argb_layer_t *_get_argb_layer(vou_cfg_t *context, vou_dev_idx_e devId, vou_l
 	return NULL;
 }
 
-void set_hdmi_cfg(vou_cfg_t *context)
+void set_vga_cfg(vou_cfg_t *context)
+{
+	vou_hdmi_info_t *info = &context->devcfg[VOU_DEV_IDX_DHD].intf_info.hdmi_info;
+
+	// VDAC for VGA
+	analog_write_register(&context->regbase, 0x0, 0x4c, 0x03d403d4);
+	analog_write_register(&context->regbase, 0x0, 0x50, 0xa39003d4);
+	vou_write_register(&context->regbase, HTV_ENC_BASE, HTV_ENC_POL_OFFSET,
+			info->hsync_pol << 1 | info->vsync_pol << 2 | info->de_pol);
+}
+
+// the monitor's data, read by the controller over I2C (DDC)
+int get_hdmi_edid(vou_cfg_t *context, uint8_t *data, int len)
+{
+	vou_reg_base_t *regs = &context->regbase;
+	int ofs, i, ret = 0;
+
+	for ( ofs = 0; ofs < len; ofs += 8 ) {
+		hdmi_write_register(regs, 0x0, 0x7e00, 0x50); // slave address
+		hdmi_write_register(regs, 0x0, 0x7e07, 0x0);
+		hdmi_write_register(regs, 0x0, 0x7e01, ofs);
+		hdmi_write_register(regs, 0x0, 0x7e04, 0x4); // read 8 bytes
+
+		for ( i = 0; i < 10 && !(hdmi_read_register(regs, 0x0, 0x105) & 0x2); i++ )
+			msleep(10);
+		if ( i == 10 ) {
+			printe("%s: no answer for block %d\n", __FUNCTION__, ofs / 8);
+			ret = -1;
+			break;
+		}
+		hdmi_write_register(regs, 0x0, 0x105, 0x2);
+		for ( i = 0; i < 8; i++ )
+			data[ofs + i] = hdmi_read_register(regs, 0x0, 0x7e20 + i);
+	}
+	return ret;
+}
+
+void set_hdmi_cfg(vou_cfg_t *context, bool eb)
 {
 	uint8_t tmp;
 	vou_intf_info_t *intf_info = &context->devcfg[VOU_DEV_IDX_DHD].intf_info;
 	const vou_sync_info_t *sync_info = context->device[VOU_DEV_IDX_DHD].sync_info;
+
+	if ( !eb ) { // the PHY stays in reset
+		hdmi_write_register(&context->regbase, 0x0, 0x4005, 0x1);
+		return;
+	}
+	if ( !sync_info )
+		return;
 
 	//reset hdmi controller
 	tmp = 0xb | hdmi_read_register(&context->regbase, 0x0, 0x4002);
@@ -133,24 +177,8 @@ void set_hdmi_cfg(vou_cfg_t *context)
 	udelay(1);
 	topapb_write_register_bit(&context->regbase, 0x0, 0x6c, intf_info->hdmireg2, 0, 20);
 
-	// reset HDMI PHY
-	hdmi_write_register(&context->regbase, 0x0, 0x4005, 0x1);
-	hdmi_write_register(&context->regbase, 0x0, 0x4005, 0x0);
-
-	if (intf_info->RealPixelRate > 148500000 ) { //when clk freq > 148.5MHz
-		analog_write_register(&context->regbase, 0x0, 0x78, 0x003f000c);
-		analog_write_register(&context->regbase, 0x0, 0x7c, 0x003f003f);
-	}
-	else { //when clk freq <= 148.5MHz
-		analog_write_register(&context->regbase, 0x0, 0x78, 0x000c000c);
-		analog_write_register(&context->regbase, 0x0, 0x7c, 0x000c000c);
-	}
-
-	// VDAC for VGA
-	analog_write_register(&context->regbase, 0x0, 0x4c, 0x03d403d4);
-	analog_write_register(&context->regbase, 0x0, 0x50, 0xa39003d4);
-
-	hdmi_write_register(&context->regbase, 0x0, 0x1000, 0x94 | (sync_info->Vpol<<6) | (sync_info->Hpol<<5) | ((sync_info->Vactive > 576) << 3 ));
+	// DE is active high, and the output is HDMI, not DVI
+	hdmi_write_register(&context->regbase, 0x0, 0x1000, 0x18 | (sync_info->Vpol<<6) | (sync_info->Hpol<<5));
 	hdmi_write_register(&context->regbase, 0x0, 0x1001, sync_info->Hactvie & 0xFF);
 	hdmi_write_register(&context->regbase, 0x0, 0x1002, (sync_info->Hactvie & 0xF00)>>8);
 	hdmi_write_register(&context->regbase, 0x0, 0x1003, sync_info->Hblank & 0xFF);
@@ -178,6 +206,19 @@ void set_hdmi_cfg(vou_cfg_t *context)
 		hdmi_write_register(&context->regbase, 0x0, 0x1014, 0xff);
 		hdmi_write_register(&context->regbase, 0x0, 0x1015, 0x15);
 		hdmi_write_register(&context->regbase, 0x0, 0x1016, 0x0);
+	}
+
+	// reset HDMI PHY
+	hdmi_write_register(&context->regbase, 0x0, 0x4005, 0x1);
+	hdmi_write_register(&context->regbase, 0x0, 0x4005, 0x0);
+
+	if (intf_info->RealPixelRate > 148500000 ) { //when clk freq > 148.5MHz
+		analog_write_register(&context->regbase, 0x0, 0x78, 0x001f000f);
+		analog_write_register(&context->regbase, 0x0, 0x7c, 0x001f001f);
+	}
+	else { //when clk freq <= 148.5MHz
+		analog_write_register(&context->regbase, 0x0, 0x78, 0x000c000c);
+		analog_write_register(&context->regbase, 0x0, 0x7c, 0x000c000c);
 	}
 }
 

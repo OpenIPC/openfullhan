@@ -91,6 +91,7 @@ typedef enum {
 	VOU_REGSET_IDX_DEVICE_ARG_BG = 0x2,
 	VOU_REGSET_IDX_DEVICE_ARG_CHN = 0x4,
 	VOU_REGSET_IDX_DEVICE_ARG_LAYER = 0x8,
+	VOU_REGSET_IDX_DEVICE_ARG_POL = 0x10,
 	VOU_REGSET_IDX_DEVICE_ARG_APPLIED_RIM   = VOU_REGSET_IDX_DEVICE_ARG_RIM << 16,
 	VOU_REGSET_IDX_DEVICE_ARG_APPLIED_BG    = VOU_REGSET_IDX_DEVICE_ARG_BG << 16,
 	VOU_REGSET_IDX_DEVICE_ARG_APPLIED_CHN   = VOU_REGSET_IDX_DEVICE_ARG_CHN << 16,
@@ -350,7 +351,7 @@ typedef struct {
 	display_vsync_cb vsync_cb;
 	void *priv_data;
 	uint32_t vsync_update_buffer[VOU_DEV_IDX_NUM][VOU_LAYER_NUM];
-	uint32_t rdy;
+	uint32_t rdy[VOU_DEV_IDX_NUM];
 } vou_postponed_t;
 
 typedef struct {
@@ -380,6 +381,10 @@ typedef struct {
 	uint8_t progressive;
 	const vou_sync_info_t *sync_info;
 	const vou_hdmi_clk_cfg_t *hdmi_clk_info;
+	vou_sync_info_t custom_sync_info; // sync_info points here after VOU_CMD_SET_CUSTOM_SYNC_INFO
+	bool out_hsync_pol; // VOU_CMD_SET_HDMI_POL
+	bool out_vsync_pol;
+	bool out_de_pol;
 
 	pattern_info_t pattern_info;
 	bool test_mode_eb;

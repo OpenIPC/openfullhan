@@ -11,5 +11,6 @@
 vou_error_type_e vou_init(struct platform_device *pdev);
 vou_error_type_e vou_cmd(struct platform_device *pdev, vou_cmd_e cmd, void *arg);
 vou_error_type_e vou_deinit(struct platform_device *pdev);
+void vou_restart(struct platform_device *pdev, vou_dev_idx_e devId);
 
 #endif

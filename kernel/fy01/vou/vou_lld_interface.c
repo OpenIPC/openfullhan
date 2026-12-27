@@ -39,14 +39,22 @@ vou_error_type_e vou_deinit(struct platform_device *pdev)
 	}
 
 	mutex_lock(&mc_vou->mutex);
-	mc_vou->ref_cnt--;
-	if ( mc_vou->ref_cnt == 0 ) {
-		ret = vou_deinit_context(&mc_vou->context);
-	}
-	else if ( mc_vou->ref_cnt < 0 ) {
+	if ( mc_vou->ref_cnt <= 0 ) {
 		ret = VOU_ERR_INVALID_OPERATION;
+	}
+	else if ( --mc_vou->ref_cnt == 0 ) {
+		ret = vou_deinit_context(&mc_vou->context);
 	}
 	mutex_unlock(&mc_vou->mutex);
 
 	return ret;
+}
+
+// repair a device that has stopped after an error
+void vou_restart(struct platform_device *pdev, vou_dev_idx_e devId)
+{
+	struct mc_vou_t *mc_vou = platform_get_drvdata(pdev);
+
+	if ( mc_vou )
+		vou_restart_context(&mc_vou->context, devId);
 }

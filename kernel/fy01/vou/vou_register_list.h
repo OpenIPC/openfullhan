@@ -5,6 +5,7 @@
 #define DSD_CHN_BASE				0x00000400
 #define DHD_CHN_BASE				0x00001000
 #define HTV_ENC_BASE				0x00001F00
+#define HTV_ENC_POL_OFFSET			0x10	// bit 0: DE, 1: HSYNC, 2: VSYNC
 
 /*VOU global register offset*/
 #define VOU_VERSION_ID_OFFSET			0x00

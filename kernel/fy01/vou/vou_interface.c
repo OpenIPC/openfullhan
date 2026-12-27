@@ -261,7 +261,7 @@ void _apply_update_ctrl(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t ctrl, 
 {
 	if ( optype == VOU_REGOP_TYPE_DELAYED ||
 			optype == VOU_REGOP_TYPE_DELAYED_UNLOAD ) {
-		context->postponed.rdy |= ctrl; // called by tasklet only, no need to protect
+		context->postponed.rdy[devId] |= ctrl; // called by the device's tasklet only, no need to protect
 	}
 	else if ( optype == VOU_REGOP_TYPE_IMMEDIATE_LOAD ||
 			optype == VOU_REGOP_TYPE_IMMEDIATE_DISABLE ) {
@@ -277,7 +277,7 @@ void _apply_update_ctrl(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t ctrl, 
 // for example, setting one rim info change, and then another change before the next shadow done
 void _apply_dev_cfg(vou_cfg_t *context, vou_dev_idx_e devId, vou_reg_op_type_e optype)
 {
-	bool rim = false, bg = false, chn = false, layer = false;
+	bool rim = false, bg = false, chn = false, layer = false, pol = false;
 
 	spin_lock_bh(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].lock);
 	if ( context->regsets[devId][VOU_REGSET_IDX_DEVICE].arg & VOU_REGSET_IDX_DEVICE_ARG_RIM ) {
@@ -314,6 +314,14 @@ void _apply_dev_cfg(vou_cfg_t *context, vou_dev_idx_e devId, vou_reg_op_type_e o
 		layer = true;
 	}
 
+	if ( context->regsets[devId][VOU_REGSET_IDX_DEVICE].arg & VOU_REGSET_IDX_DEVICE_ARG_POL ) {
+		context->regsets[devId][VOU_REGSET_IDX_DEVICE].arg &= ~VOU_REGSET_IDX_DEVICE_ARG_POL;
+		context->devcfg[devId].intf_info.hdmi_info.hsync_pol = context->device[devId].out_hsync_pol;
+		context->devcfg[devId].intf_info.hdmi_info.vsync_pol = context->device[devId].out_vsync_pol;
+		context->devcfg[devId].intf_info.hdmi_info.de_pol    = context->device[devId].out_de_pol;
+		pol = devId == VOU_DEV_IDX_DHD && context->glbcfg.hdmi_if_eb;
+	}
+
 	context->regsets[devId][VOU_REGSET_IDX_DEVICE].pending_wait_shadow = false;
 	spin_unlock_bh(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].lock);
 
@@ -325,6 +333,8 @@ void _apply_dev_cfg(vou_cfg_t *context, vou_dev_idx_e devId, vou_reg_op_type_e o
 		set_chn_cfg(context, devId);
 	if ( layer )
 		set_img_layer_cfg(context, devId);
+	if ( pol )
+		set_vou_hdmi_cfg(context);
 
 	_apply_update_ctrl(context, devId, other_rdy.dwValue, optype); // called by tasklet only, no need to protect
 }
@@ -578,6 +588,9 @@ void _update_buffer(vou_cfg_t *context, vou_dev_idx_e devId, vou_layer_idx_e lay
 					img_info->src_w != img_info->dst_w ||
 					img_info->src_h != img_info->dst_h ) {
 				img_info->scalar_eb = 1;
+			}
+			else {
+				img_info->scalar_eb = 0;
 			}
 		}
 
@@ -924,8 +937,9 @@ vou_error_type_e _vou_dev_kickoff(vou_cfg_t *context, vou_dev_idx_e devId, uint8
 			set_tve_fir_cfg(context);
 			if ( context->glbcfg.hdmi_if_eb ) {
 				set_vou_hdmi_cfg(context); // tve clock: depends on resolution & fps
-				set_hdmi_cfg(context);
+				set_hdmi_cfg(context, true);
 			}
+			set_vga_cfg(context);
 			set_scalar_coef(context, devId, VOU_SC_IDX_VIDEO);
 			set_scalar_coef(context, devId, VOU_SC_IDX_WBC);
 		}
@@ -947,19 +961,22 @@ vou_error_type_e _vou_dev_kickoff(vou_cfg_t *context, vou_dev_idx_e devId, uint8
 		printm("[%d]kick off start device done!\n", devId);
 	}
 	else {
-		printd("[%d]kick off stop device!\n", devId);
+		unsigned long timeout = jiffies + msecs_to_jiffies(VOU_TIMEOUT_MS);
+
 		set_work_ctrl(context, devId, 0, 0);
 
 		// wait for device stop
 		while ( BIT(31) & get_debug1(context, devId) ) {
-			unsigned long timeout = jiffies + msecs_to_jiffies(VOU_TIMEOUT_MS);
 			msleep(10);
 			if (time_after(jiffies, timeout)) {
-				printe("[%d]timeout after waiting %d ms for disable device!", devId, VOU_TIMEOUT_MS);
+				printe("[%d]timeout after waiting %d ms for disable device!\n", devId, VOU_TIMEOUT_MS);
 				ret = VOU_ERR_TIMEOUT;
+				break;
 			}
 		}
 
+		if ( devId == VOU_DEV_IDX_DHD && context->glbcfg.hdmi_if_eb )
+			set_hdmi_cfg(context, false);
 		_vou_soft_reset(context, devId);
 		printm("[%d]kick off stop device done!\n", devId);
 	}
@@ -1001,8 +1018,10 @@ vou_error_type_e _try_device_kickoff(vou_cfg_t *context, vou_dev_idx_e devId, bo
 			context->devcfg[devId].intf_info.tve_sync_info.vsync0 = context->device[devId].sync_info->VSyncLength0;
 			context->devcfg[devId].intf_info.tve_sync_info.vsync1 = 0;
 
-			context->devcfg[devId].intf_info.hdmi_info.hsync_pol  = context->device[devId].sync_info->Hpol;
-			context->devcfg[devId].intf_info.hdmi_info.vsync_pol  = context->device[devId].sync_info->Vpol;
+			// the HDMI controller gets the mode's polarity in set_hdmi_cfg()
+			context->devcfg[devId].intf_info.hdmi_info.hsync_pol  = context->device[devId].out_hsync_pol;
+			context->devcfg[devId].intf_info.hdmi_info.vsync_pol  = context->device[devId].out_vsync_pol;
+			context->devcfg[devId].intf_info.hdmi_info.de_pol     = context->device[devId].out_de_pol;
 		}
 		else {
 			if ( context->devcfg[devId].dev_info.width == 720 &&
@@ -1010,11 +1029,8 @@ vou_error_type_e _try_device_kickoff(vou_cfg_t *context, vou_dev_idx_e devId, bo
 				context->devcfg[devId].intf_info.cvbs_ntsc_mode = 0;
 			}
 			else if ( context->devcfg[devId].dev_info.width == 720 &&
-					context->devcfg[devId].dev_info.height == 488) { // NTSC
+					context->devcfg[devId].dev_info.height == 480) { // NTSC
 				context->devcfg[devId].intf_info.cvbs_ntsc_mode = 1;
-			}
-			else {
-				context->devcfg[devId].intf_info.cvbs_ntsc_mode = 2;
 			}
 		}
 
@@ -1497,7 +1513,7 @@ static inline vou_error_type_e _vou_cmd_disable(vou_cfg_t *context)
 	down(&context->regsets[VOU_DEV_IDX_DHD][VOU_REGSET_IDX_GLOBAL].sema);
 	if (!context->regsets[VOU_DEV_IDX_DHD][VOU_REGSET_IDX_GLOBAL].initialized) {
 		printe("context already disabled!\n");
-		return VOU_ERR_INVALID_OPERATION;
+		ret = VOU_ERR_INVALID_OPERATION;
 	}
 	else {
 		for ( i = VOU_DEV_IDX_DHD; i < VOU_DEV_IDX_NUM; i++ ) {
@@ -1577,7 +1593,7 @@ static inline vou_error_type_e _vou_cmd_get_dev_output_info(vou_cfg_t *context, 
 	// CMD Type IV:
 	down(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
 	output->output_info.width        = context->devcfg[devId].dev_info.width;
-	output->output_info.height       = context->devcfg[devId].dev_info.width;
+	output->output_info.height       = context->devcfg[devId].dev_info.height;
 	output->output_info.frame_rate   = context->devcfg[devId].dev_info.frame_rate;
 	output->output_info.progressive = context->devcfg[devId].dev_info.progressive;
 	up(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
@@ -1881,7 +1897,7 @@ static inline vou_error_type_e _vou_cmd_set_video_layer_csc(vou_cfg_t *context, 
 	vou_error_type_e ret = VOU_ERR_NONE;
 	vou_dev_idx_e devId = csc->devId;
 	vou_layer_idx_e layerId = csc->layerId;
-	vou_yuv_layer_t *layer = _get_yuv_layer(context, devId, layerId);
+	vou_yuv_layer_t *layer;
 	IN_D;
 	ret = _check_layer_against_device(devId, layerId);
 	if ( ret )
@@ -1907,6 +1923,7 @@ static inline vou_error_type_e _vou_cmd_set_video_layer_csc(vou_cfg_t *context, 
 		}
 	}
 
+	layer = _get_yuv_layer(context, devId, layerId);
 	spin_lock_bh(&context->regsets[devId][layerId].lock);
 	if ( csc->eb ) {
 		layer->cm_info = csc->cm_param;
@@ -2002,7 +2019,7 @@ static inline vou_error_type_e _vou_cmd_set_wbc_info(vou_cfg_t *context, vou_wbc
 	vou_error_type_e ret = VOU_ERR_NONE;
 	vou_dev_idx_e devId = layerParam->devId;
 	vou_layer_idx_e layerId = VOU_LAYER_WBC;
-	bool has_region, valid_region;
+	bool has_region, valid_region = false;
 	IN_D;
 	ret = _check_layer_against_device(devId, layerId);
 	if ( ret )
@@ -2019,7 +2036,7 @@ static inline vou_error_type_e _vou_cmd_set_wbc_info(vou_cfg_t *context, vou_wbc
 			  layerParam->window.y == 0 &&
 			  layerParam->window.w == context->devcfg[devId].dev_info.width &&
 			  layerParam->window.h == context->devcfg[devId].dev_info.height ) ) {
-		has_region = valid_region = false;
+		has_region = false;
 	}
 	else {
 		has_region = true;
@@ -2250,15 +2267,16 @@ static inline vou_error_type_e _vou_cmd_extra_set_zoom_info(vou_cfg_t *context, 
 	vou_error_type_e ret = VOU_ERR_NONE;
 	vou_dev_idx_e devId = zoom->devId;
 	vou_layer_idx_e layerId = zoom->layerId;
-	vou_layer_t *layer = &context->layer[devId][layerId];
+	vou_layer_t *layer;
 	IN_D;
 	ret = _check_layer_against_device(devId, layerId);
 	if ( ret )
 		return ret;
+	layer = &context->layer[devId][layerId];
 
 	if ( layerId > VOU_LAYER_HC ) {
 		printe("[%d]{%d} does not support zoom crop!\n", devId, layerId);
-		ret = VOU_ERR_INVALID_LAYER_ID;
+		return VOU_ERR_INVALID_LAYER_ID;
 	}
 
 	// CMD Type III:
@@ -2342,7 +2360,12 @@ static inline vou_error_type_e _vou_cmd_set_hdmi_auto_sample_rate(vou_cfg_t *con
 				base = _vou_hdmi_audio_cfg_t_table_48k;
 				cnt = ARRAY_SIZE(_vou_hdmi_audio_cfg_t_table_48k);
 				break;
+			case HDMI_AUDIO_SAMPLE_RATE_44K1:
+				base = _vou_hdmi_audio_cfg_t_table_48k;
+				cnt = ARRAY_SIZE(_vou_hdmi_audio_cfg_t_table_48k);
+				break;
 			default:
+				base = NULL;
 				cnt = 0;
 				break;
 		}
@@ -2350,7 +2373,11 @@ static inline vou_error_type_e _vou_cmd_set_hdmi_auto_sample_rate(vou_cfg_t *con
 		if ( cnt ) {
 			for ( i = 0; i < cnt; i++ ) {
 				item = &base[i];
-				hdmi_write_register(&context->regbase, 0x0, item->offset, item->value);
+				tmp = item->value;
+				// N = 0x1880 instead of 0x1800 is all that 44.1 kHz needs
+				if ( audio->rate == HDMI_AUDIO_SAMPLE_RATE_44K1 && item->offset == 0x3200 )
+					tmp = 0x80;
+				hdmi_write_register(&context->regbase, 0x0, item->offset, tmp);
 			}
 
 			tmp = (~0x60) & hdmi_read_register(&context->regbase, 0x0, 0x1000);
@@ -2361,6 +2388,113 @@ static inline vou_error_type_e _vou_cmd_set_hdmi_auto_sample_rate(vou_cfg_t *con
 		ret = VOU_ERR_DEVICE_DISABLED;
 	}
 	up(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
+	return ret;
+}
+
+static inline vou_error_type_e _vou_cmd_set_custom_sync_info(vou_cfg_t *context, vou_custom_sync_t *arg)
+{
+	vou_error_type_e ret = VOU_ERR_NONE;
+	vou_dev_idx_e devId = arg->devId;
+	vou_device_t *device;
+
+	if ( devId >= VOU_DEV_IDX_NUM )
+		return VOU_ERR_INVALID_DEVICE_ID;
+	device = &context->device[devId];
+
+	// CMD Type IV:
+	down(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
+	if ( context->regsets[devId][VOU_REGSET_IDX_DEVICE].initialized ) {
+		if ( device->sync_info != &device->custom_sync_info ||
+				memcmp(&device->custom_sync_info, &arg->sync, sizeof(arg->sync)) ) {
+			printe("[%d]cannot switch output info while device is still working!\n", devId);
+			ret = VOU_ERR_INVALID_OPERATION;
+		}
+	}
+	else {
+		device->custom_sync_info = arg->sync;
+		device->sync_info = &device->custom_sync_info;
+		device->hdmi_clk_info = _check_vou_hdmi_reg(arg->sync.PixelRate);
+		device->width = arg->sync.Hactvie;
+		device->height = arg->sync.Vactive;
+		device->frame_rate = arg->sync.FrameRate;
+		device->progressive = arg->sync.FrameMode;
+		if ( devId == VOU_DEV_IDX_DHD )
+			context->glbcfg.vga_if_eb = device->width <= 1920 && device->progressive;
+	}
+	up(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
+	return ret;
+}
+
+static inline vou_error_type_e _vou_cmd_hdmi_vo_control(vou_cfg_t *context, vou_hdmi_ctrl_t *arg)
+{
+	vou_regset_status_t *regset = &context->regsets[VOU_DEV_IDX_DHD][VOU_REGSET_IDX_DEVICE];
+
+	if ( arg->devId != VOU_DEV_IDX_DHD )
+		return VOU_ERR_INVALID_DEVICE_ID;
+
+	down(&regset->sema);
+	if ( regset->initialized )
+		set_hdmi_cfg(context, arg->eb);
+	up(&regset->sema);
+	return VOU_ERR_NONE;
+}
+
+static inline vou_error_type_e _vou_cmd_set_y2r_matrix(vou_cfg_t *context, vou_y2r_cfg_t *arg)
+{
+	vou_dev_idx_e devId = arg->devId;
+
+	if ( devId >= VOU_DEV_IDX_NUM )
+		return VOU_ERR_INVALID_DEVICE_ID;
+
+	down(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
+	context->devcfg[devId].intf_info.y2r_matrix = arg->eb ? arg->matrix : _y2r_matrix;
+	set_y2r_matrix(context, devId);
+	up(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
+	return VOU_ERR_NONE;
+}
+
+static inline vou_error_type_e _vou_cmd_get_y2r_matrix(vou_cfg_t *context, vou_y2r_cfg_t *arg)
+{
+	vou_dev_idx_e devId = arg->devId;
+
+	if ( devId >= VOU_DEV_IDX_NUM )
+		return VOU_ERR_INVALID_DEVICE_ID;
+
+	down(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
+	arg->matrix = context->devcfg[devId].intf_info.y2r_matrix;
+	up(&context->regsets[devId][VOU_REGSET_IDX_DEVICE].sema);
+	return VOU_ERR_NONE;
+}
+
+static inline vou_error_type_e _vou_cmd_get_hdmi_edid(vou_cfg_t *context, vou_hdmi_edid_t *arg)
+{
+	int ret;
+
+	if ( arg->devId != VOU_DEV_IDX_DHD )
+		return VOU_ERR_INVALID_DEVICE_ID;
+
+	down(&context->regsets[VOU_DEV_IDX_DHD][VOU_REGSET_IDX_DEVICE].sema);
+	ret = get_hdmi_edid(context, arg->data, sizeof(arg->data));
+	up(&context->regsets[VOU_DEV_IDX_DHD][VOU_REGSET_IDX_DEVICE].sema);
+	return ret ? VOU_ERR_TIMEOUT : VOU_ERR_NONE;
+}
+
+static inline vou_error_type_e _vou_cmd_set_hdmi_pol(vou_cfg_t *context, vou_hdmi_pol_t *arg)
+{
+	vou_regset_status_t *regset = &context->regsets[VOU_DEV_IDX_DHD][VOU_REGSET_IDX_DEVICE];
+	vou_device_t *device = &context->device[VOU_DEV_IDX_DHD];
+
+	if ( arg->devId != VOU_DEV_IDX_DHD )
+		return VOU_ERR_INVALID_DEVICE_ID;
+
+	// CMD Type I:
+	spin_lock_bh(&regset->lock);
+	device->out_hsync_pol = arg->hsync;
+	device->out_vsync_pol = arg->vsync;
+	device->out_de_pol = arg->de;
+	regset->arg |= VOU_REGSET_IDX_DEVICE_ARG_POL;
+	regset->pending_wait_shadow = true;
+	spin_unlock_bh(&regset->lock);
 	return VOU_ERR_NONE;
 }
 
@@ -2473,7 +2607,28 @@ vou_error_type_e vou_cmd_context(vou_cfg_t *context, vou_cmd_e cmd, void *arg)
 		case VOU_CMD_SET_HDMI_AUTO_SAMPLE_RATE:
 			ret = _vou_cmd_set_hdmi_auto_sample_rate(context, (vou_hdmi_audio_info_t*)arg);
 			break;
+		case VOU_CMD_SET_CUSTOM_SYNC_INFO:
+			// CMD Type IV:
+			ret = _vou_cmd_set_custom_sync_info(context, (vou_custom_sync_t*)arg);
+			break;
+		case VOU_CMD_HDMI_VO_CONTROL:
+			ret = _vou_cmd_hdmi_vo_control(context, (vou_hdmi_ctrl_t*)arg);
+			break;
+		case VOU_CMD_SET_Y2R_MATRIX:
+			ret = _vou_cmd_set_y2r_matrix(context, (vou_y2r_cfg_t*)arg);
+			break;
+		case VOU_CMD_GET_Y2R_MATRIX:
+			ret = _vou_cmd_get_y2r_matrix(context, (vou_y2r_cfg_t*)arg);
+			break;
+		case VOU_CMD_GET_HDMI_EDID:
+			ret = _vou_cmd_get_hdmi_edid(context, (vou_hdmi_edid_t*)arg);
+			break;
+		case VOU_CMD_SET_HDMI_POL:
+			// CMD Type I:
+			ret = _vou_cmd_set_hdmi_pol(context, (vou_hdmi_pol_t*)arg);
+			break;
 		default:
+			ret = VOU_ERR_INVALID_PARAM;
 			break;
 	}
 
@@ -2592,21 +2747,24 @@ vou_error_type_e vou_deinit_context(vou_cfg_t *context)
 void _vou_restore_device(vou_cfg_t *context, vou_dev_idx_e devId)
 {
 	int i;
-	vou_error_type_e ret = VOU_ERR_NONE;
 
 	for ( i = VOU_REGSET_IDX_NUM - 1; i >= 0; i-- ) {
-		printe("[%d]{%d}%s try to lock lld interface!\n", devId, i, __FUNCTION__);
-		while ( 0 != down_timeout(&context->regsets[devId][i].sema, msecs_to_jiffies(VOU_TIMEOUT_MS)) ) {
+		if ( down_timeout(&context->regsets[devId][i].sema, 10 * msecs_to_jiffies(VOU_TIMEOUT_MS)) ) {
 			printe("[%d]{%d}%s lock lld interface time out!\n", devId, i, __FUNCTION__);
+			goto out;
 		}
-		printe("[%d]{%d}%s lock lld interface done!\n", devId, i, __FUNCTION__);
+		// the user may have stopped the device since
+		if ( i == VOU_REGSET_IDX_DEVICE && !context->regsets[devId][i].initialized ) {
+			i--;
+			goto out;
+		}
 	}
 
 	_vou_dump_context(context);
 
 	printe("[%d]%s try to wait for pending!\n", devId, __FUNCTION__);
-	while ( VOU_ERR_NONE != (ret = _wait_for_pending_status(context, devId, 0, VOU_REGSET_IDX_NUM)) ) {
-	}
+	if ( _wait_for_pending_status(context, devId, 0, VOU_REGSET_IDX_NUM) )
+		goto out;
 	printe("[%d]%s wait for pending done!\n", devId, __FUNCTION__);
 
 	// kick off disable
@@ -2631,10 +2789,11 @@ void _vou_restore_device(vou_cfg_t *context, vou_dev_idx_e devId)
 	_vou_dev_kickoff(context, devId, true);
 	context->regsets[devId][VOU_REGSET_IDX_DEVICE].initialized = true;
 
-//	msleep(9999);
-	for ( i = 0; i < VOU_REGSET_IDX_NUM; i++ ) {
+	i = -1;
+out:
+	// i is the last one that is not locked
+	while ( ++i < VOU_REGSET_IDX_NUM )
 		up(&context->regsets[devId][i].sema);
-	}
 	printe("[%d]%s unlock lld interface done!\n", devId, __FUNCTION__);
 }
 
@@ -2675,12 +2834,18 @@ int irq_err_handler(vou_cfg_t *context, vou_dev_idx_e devId, uint32_t irqBits)
 	CHECK_ERR_IRQ(sts, img_state_err);
 	CHECK_ERR_IRQ(sts, size_violation);
 
+	if ( vo_hw_error(devId, irqBits) )
+		vou_restart_context(context, devId);
+
+	return 0;
+}
+
+void vou_restart_context(vou_cfg_t *context, vou_dev_idx_e devId)
+{
 	if ( devId == VOU_DEV_IDX_DHD )
 		schedule_work(&context->restore_dhd);
 	else if ( devId == VOU_DEV_IDX_DSD )
 		schedule_work(&context->restore_dsd);
-
-	return 0;
 }
 
 /* swap out buffers by handle software flag: pending_shadow_update/pending_switch_off
@@ -2812,10 +2977,10 @@ int irq_shadow_done_handler(vou_cfg_t *context, vou_dev_idx_e devId)
 		}
 	}
 
-	if (context->postponed.rdy) {
-		printd("delay rdy = 0x%x\n", context->postponed.rdy);
-		set_update_ctrl(context, devId, context->postponed.rdy);
-		context->postponed.rdy = 0x0;
+	if (context->postponed.rdy[devId]) {
+		printd("delay rdy = 0x%x\n", context->postponed.rdy[devId]);
+		set_update_ctrl(context, devId, context->postponed.rdy[devId]);
+		context->postponed.rdy[devId] = 0x0;
 	}
 
 	return 0;
@@ -2844,6 +3009,9 @@ vou_error_type_e vou_one_time_prepare(vou_cfg_t *context)
 vou_error_type_e vou_one_time_destroy(vou_cfg_t *context)
 {
 	IN_D;
+
+	cancel_work_sync(&context->restore_dhd);
+	cancel_work_sync(&context->restore_dsd);
 
 	OUT_D;
 	return VOU_ERR_NONE;

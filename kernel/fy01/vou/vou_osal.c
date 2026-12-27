@@ -198,7 +198,7 @@ uint32_t get_random_u32(void)
 
 #endif
 
-void writelb(uint32_t value, void *addr, uint32_t start, uint32_t bit)
+static void writelb(uint32_t value, void *addr, uint32_t start, uint32_t bit)
 {
 	// 32bits n =32; 0xFFFFFFFF >> n; causes error
 	uint32_t region = (0xFFFFFFFFU << ( start + bit )) | (0xFFFFFFFFULL >> ( 32 - start ));

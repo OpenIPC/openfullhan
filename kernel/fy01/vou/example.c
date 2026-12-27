@@ -1,6 +1,6 @@
 #include "example.h"
 
-int _release_cb(vou_dev_idx_e devId, vou_layer_idx_e layerId, uint32_t uuid, void *priv_data)
+static int _release_cb(vou_dev_idx_e devId, vou_layer_idx_e layerId, uint32_t uuid, void *priv_data)
 {
 	printf("|");
 	return 0;
@@ -9,7 +9,7 @@ int _release_cb(vou_dev_idx_e devId, vou_layer_idx_e layerId, uint32_t uuid, voi
 volatile uint32_t monitor;
 volatile int count_down = 0;
 
-int _vsync_cb(vou_dev_idx_e devId, uint32_t updated[VOU_LAYER_NUM], void *priv_data)
+static int _vsync_cb(vou_dev_idx_e devId, uint32_t updated[VOU_LAYER_NUM], void *priv_data)
 {
 //	int i;
 //	for ( i = 0; i < VOU_LAYER_NUM; i++ ) {
@@ -30,7 +30,7 @@ int _vsync_cb(vou_dev_idx_e devId, uint32_t updated[VOU_LAYER_NUM], void *priv_d
 	return 0;
 }
 
-void _wait_vsync(int cnt)
+static void _wait_vsync(int cnt)
 {
 	count_down = cnt;
 	while ( count_down > 0 ) ;
@@ -363,7 +363,7 @@ vou_hdmi_audio_info_t audio = {
 	.rate = HDMI_AUDIO_SAMPLE_RATE_48K,
 };
 
-vou_error_type_e _display_image(struct platform_device *pdev, vou_display_buffer_t *display)
+static vou_error_type_e _display_image(struct platform_device *pdev, vou_display_buffer_t *display)
 {
 	vou_error_type_e ret;
 	static uint32_t cnt = 1;
@@ -372,7 +372,7 @@ vou_error_type_e _display_image(struct platform_device *pdev, vou_display_buffer
 	return ret;
 }
 
-void _fit_layer_display_image(struct platform_device *pdev, vou_dev_idx_e devId, vou_layer_idx_e layerId, uint16_t width, uint16_t height, image_buffer_t *buffer, uint8_t progressive)
+static void _fit_layer_display_image(struct platform_device *pdev, vou_dev_idx_e devId, vou_layer_idx_e layerId, uint16_t width, uint16_t height, image_buffer_t *buffer, uint8_t progressive)
 {
 	vou_error_type_e ret;
 again:
@@ -450,7 +450,7 @@ again:
 	ASSERT( ret == VOU_ERR_NONE );
 }
 
-void test_size(struct platform_device *pdev, uint16_t width, uint16_t height, uint8_t progressive, uint32_t frame_rate)
+static void test_size(struct platform_device *pdev, uint16_t width, uint16_t height, uint8_t progressive, uint32_t frame_rate)
 {
 	int i, j;
 	int ret;
