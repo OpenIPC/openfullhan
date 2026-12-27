@@ -41,6 +41,8 @@ void vpss_unbind(unsigned int venc);
 void vpss_unbind_all(unsigned int chn);
 unsigned int vpss_stride(uint32_t luma);
 
+void bgm_exit(void);
+
 void venc_exit(void);
 int venc_encode(unsigned int chn, const struct picture *pic);
 
