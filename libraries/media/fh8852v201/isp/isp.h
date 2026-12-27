@@ -30,7 +30,6 @@
 /* The noise filters; see noise.c */
 struct isp_noise {
 	struct {
-		bool on;
 		unsigned int curve;	/* the higher the weaker */
 		unsigned int ratio;	/* 5 bits */
 		unsigned int dc;	/* 10 bits */
@@ -56,7 +55,6 @@ struct isp_blocks {
 		uint8_t gain[2], limit[2];	/* detail and edge */
 	} apc;
 	struct {
-		bool bypass;
 		uint8_t detail[4];	/* above the mean and below, each dark and light */
 	} tone;
 };
@@ -91,8 +89,9 @@ struct isp {
 
 	bool wanted, running;
 	struct isp_look look, applied;
-	uint32_t filters;		/* FH_ISP_NR_* and the others */
-	uint32_t begin;			/* the picture count at the start */
+	uint32_t filters;		/* FH_ISP_NR_* and the others that are on */
+	uint32_t target;		/* and those that are to stay so */
+	uint32_t begin;			/* the picture count when they were switched */
 	bool nr3d_mine;			/* the driver is done with its register */
 
 	uint32_t ends;
@@ -113,11 +112,24 @@ struct isp {
 
 void regs_init(struct isp *isp);
 void regs_apply(struct isp *isp, bool all);
+void regs_switch(struct isp *isp, uint32_t filters);
 void regs_stats_slot(struct isp *isp, unsigned int slot);
 void regs_read_grid(struct isp *isp, unsigned int slot, unsigned int dgain);
 
-void noise_default(ISP_NR3D_CFG *cfg);
-void noise_update(struct isp *isp, const ISP_NR3D_CFG *cfg, unsigned int gain);
+/* What the caller has set, or the defaults with the enables 0 */
+struct isp_block_cfg {
+	ISP_NR3D_CFG nr3d;
+	ISP_NR2D_CFG nr2d;
+	ISP_YNR_CFG ynr;
+	ISP_CNR_CFG cnr;
+	DYNAMIC_DPC_CFG dpc;
+	ISP_APC_CFG apc;
+	ISP_LTM_CFG ltm;
+};
+
+void noise_default(struct isp_block_cfg *cfg);
+void noise_update(struct isp *isp, const struct isp_block_cfg *cfg,
+		  unsigned int gain);
 void noise_init(struct isp *isp);
 void noise_apply(struct isp *isp, bool all);
 
@@ -133,11 +145,11 @@ void grid_write(struct isp *isp, unsigned int base, unsigned int second,
 		const struct isp_grid *l);
 unsigned int at_gain(const uint8_t *map, unsigned int gain);
 
-void dpc_default(DYNAMIC_DPC_CFG *cfg);
-void blocks_update(struct isp *isp, const DYNAMIC_DPC_CFG *dpc,
-		   bool sharpen, bool tone, unsigned int gain);
-void blocks_init(struct isp *isp);
-void blocks_apply(struct isp *isp, bool all);
+void blocks_default(struct isp_block_cfg *cfg);
+void blocks_update(struct isp *isp, const struct isp_block_cfg *cfg,
+		   unsigned int gain);
+void blocks_init(struct isp *isp, uint32_t which);
+void blocks_apply(struct isp *isp, uint32_t all);
 
 void three_a_init(struct isp *isp, const struct isp_sensor *sensor);
 void three_a_config(struct isp *isp, const struct isp_sensor *sensor);

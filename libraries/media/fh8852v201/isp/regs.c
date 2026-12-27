@@ -97,7 +97,7 @@ void regs_apply(struct isp *isp, bool all)
 		       min_u32(l->contrast, 0x3ff) |
 		       (uint32_t)(l->brightness & 0xff) << 16);
 	noise_apply(isp, all);
-	blocks_apply(isp, all);
+	blocks_apply(isp, all ? ~0U : 0);
 	isp->applied = *l;
 }
 
@@ -113,9 +113,35 @@ void regs_init(struct isp *isp)
 	for (i = 0; i < GAMMA_POINTS; i += 2)
 		wr(isp, GAMMA + 2 * i, p[i] | p[i + 1] << 16);
 	noise_init(isp);
-	blocks_init(isp);
+	blocks_init(isp, ~0U);
 	regs_stats_slot(isp, 0);
 	regs_apply(isp, true);
+}
+
+/*
+ * Blocks that the driver has switched while pictures run. The one that goes
+ * gets its neutral settings first, the one that comes all of its registers.
+ * Those of the tone mapping are there: it has been on before.
+ */
+void regs_switch(struct isp *isp, uint32_t filters)
+{
+	const uint32_t noise = FH_ISP_NR_SPATIAL | FH_ISP_NR_TEMPORAL;
+	uint32_t on = filters & ~isp->filters;
+	bool first = on & noise && !(isp->filters & noise);
+
+	if ((filters ^ isp->filters) & FH_ISP_TONE_MAPPING)
+		isp->applied.sat = ~0U;
+	isp->nr3d_mine = false;
+	isp->begin = isp->ends;
+	isp->filters |= filters;
+	if (first)
+		noise_init(isp);
+	noise_apply(isp, first || on & FH_ISP_NR_TEMPORAL);
+	blocks_init(isp, on & ~FH_ISP_TONE_MAPPING);
+	blocks_apply(isp, on);
+	isp->applied.noise = isp->look.noise;
+	isp->applied.blocks = isp->look.blocks;
+	isp->filters = filters;
 }
 
 /* Where the statistics go from the next picture on */

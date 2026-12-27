@@ -28,12 +28,9 @@ static ISP_SAT_CFG sat_cfg;
 static ISP_BLC_ATTR blc_attr;
 static ISP_CONTRAST_CFG contrast_cfg;
 static ISP_BRIGHTNESS_CFG brightness_cfg;
-static ISP_NR3D_CFG nr3d_cfg;
-static bool nr3d_set;
-static DYNAMIC_DPC_CFG dpc_cfg;
-static ISP_APC_CFG apc_cfg;
-static ISP_LTM_CFG ltm_cfg;
-static bool dpc_set, apc_set, ltm_set;
+static struct isp_block_cfg blocks;
+static bool blocks_ready;	/* with the defaults at least */
+static uint32_t refused;	/* FH_ISP_*: asked for, not there since the start */
 static CCM_TABLE ccm_table;
 static ISP_CCM_CFG ccm_hw;
 static bool sat_set, blc_set, contrast_set, brightness_set, ccm_set, ccm_hw_set;
@@ -261,6 +258,35 @@ static const FH_SINT16 *matrix(void)
 	return ccm_table.s16CcmTable[best];
 }
 
+static struct isp_block_cfg *block_cfg(void)
+{
+	if (!blocks_ready) {
+		memset(&blocks, 0, sizeof(blocks));
+		noise_default(&blocks);
+		blocks_default(&blocks);
+		blocks_ready = true;
+	}
+	return &blocks;
+}
+
+static uint32_t blocks_wanted(void)
+{
+	const struct isp_block_cfg *c = block_cfg();
+	uint32_t f = 0;
+
+	if (c->nr3d.bNR3DEn)
+		f |= FH_ISP_NR_TEMPORAL;
+	if (c->nr2d.bNR2DEn || c->ynr.bYnrEn || c->cnr.bCnrEn)
+		f |= FH_ISP_NR_SPATIAL;
+	if (c->ltm.bLtmEn && c->ltm.bLtmHwEn)
+		f |= FH_ISP_TONE_MAPPING;
+	if (c->apc.bApcEn)
+		f |= FH_ISP_SHARPENING;
+	if (c->dpc.bDpcEn)
+		f |= FH_ISP_DEAD_PIXELS;
+	return f;
+}
+
 /* The tuning's values, and what the caller has set in place of them */
 static void set_look(void)
 {
@@ -271,13 +297,8 @@ static void set_look(void)
 	unsigned int node = 25 - __builtin_clz(gain);
 	unsigned int frac = ((uint64_t)(gain - (64 << node)) * 4) >> node, i;
 
-	if (!nr3d_set)
-		noise_default(&nr3d_cfg);
-	noise_update(&isp, &nr3d_cfg, gain);
-	if (!dpc_set)
-		dpc_default(&dpc_cfg);
-	blocks_update(&isp, &dpc_cfg, !apc_set || apc_cfg.bApcEn,
-		      !ltm_set || ltm_cfg.bLtmHwEn, gain);
+	noise_update(&isp, block_cfg(), gain);
+	blocks_update(&isp, block_cfg(), gain);
 
 	l->sat = t->sat;
 	if (sat_set)
@@ -328,13 +349,20 @@ static void set_look(void)
 static int start(void)
 {
 	struct fh_isp_event ev = { .what = FH_ISP_WAIT_END, .since = ~0 };
+	uint32_t filters = blocks_wanted();
 	int ret;
 
+	ret = xioctl(FH_ISP_SET_FILTERS, &filters);
+	if (ret)
+		return ret;
 	ret = xioctl(FH_ISP_PREPARE, NULL);
 	if (ret)
 		return ret;
 	if (xioctl(FH_ISP_FILTERS, &isp.filters))
 		isp.filters = 0;
+	isp.target = isp.filters;
+	refused = blocks_wanted() & ~isp.filters;
+	set_look();
 	memset(isp.stats, 0, 2 * STATS_SLOT_SIZE);
 	regs_init(&isp);
 	isp.slot = 0;
@@ -409,8 +437,7 @@ EXPORT FH_SINT32 API_ISP_Exit(FH_VOID)
 	if (sensor.cb && sensor.cb->deinit)
 		sensor.cb->deinit();
 	sat_set = blc_set = contrast_set = brightness_set = false;
-	ccm_set = ccm_hw_set = nr3d_set = false;
-	dpc_set = apc_set = ltm_set = false;
+	ccm_set = ccm_hw_set = blocks_ready = false;
 	mirrored = flipped = false;
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -465,7 +492,8 @@ EXPORT FH_SINT32 API_ISP_Run(FH_VOID)
 	ret = xioctl(FH_ISP_WAIT, &ev);
 	pthread_mutex_lock(&lock);
 	lost = ret && isp.running;
-	if (!ret && isp.running)
+	/* One from before a start by another thread is not of this run */
+	if (!ret && isp.running && (int32_t)(ev.ends - isp.ends) > 0)
 		picture_ended(ev.ends);
 	pthread_mutex_unlock(&lock);
 
@@ -776,109 +804,149 @@ EXPORT FH_SINT32 API_ISP_GetCcm2Cfg(ISP_CCM_CFG *pstCcmCfg)
 }
 
 /*
- * Of the temporal filter, if the driver has it on: the enable, the curve and
- * its strength by gain, the ratio and the level. The rest is only kept.
+ * Has the blocks on that the settings ask for. What can not be done while
+ * pictures run takes a stop and start of the image processor, about a tenth
+ * of a second without pictures. One refused at the start is asked for again
+ * only by its own call.
  */
-EXPORT FH_SINT32 API_ISP_GetNr3dCfg(ISP_NR3D_CFG *pstNr3dCfg)
+static int blocks_changed(uint32_t which)
 {
-	if (!pstNr3dCfg)
-		return FH_ERR_NULL_POINTER;
-	pthread_mutex_lock(&lock);
-	if (!nr3d_set)
-		noise_default(&nr3d_cfg);
-	*pstNr3dCfg = nr3d_cfg;
-	pthread_mutex_unlock(&lock);
+	uint32_t filters;
+	int ret;
+
+	if (!isp.running)
+		return 0;
+	refused &= ~which;
+	filters = blocks_wanted() & ~refused;
+	ret = xioctl(FH_ISP_SET_FILTERS, &filters);
+	if (ret)
+		return ret;
+	if (filters & FH_ISP_FILTERS_RESTART) {
+		xioctl(FH_ISP_STOP, NULL);
+		isp.running = false;
+		ret = start();
+		return ret ? ret : refused & which ? -1 : 0;
+	}
+	isp.target = filters;
+	set_look();
+	if (filters != isp.filters)
+		regs_switch(&isp, filters);
 	return 0;
 }
 
-EXPORT FH_SINT32 API_ISP_SetNr3dCfg(ISP_NR3D_CFG *pstNr3dCfg)
+static FH_SINT32 set_block(uint32_t which, void *cfg, const void *from,
+			   size_t size)
 {
-	if (!pstNr3dCfg)
+	struct isp_block_cfg old;
+	int ret;
+
+	if (!from)
 		return FH_ERR_NULL_POINTER;
 	pthread_mutex_lock(&lock);
-	nr3d_cfg = *pstNr3dCfg;
-	nr3d_set = true;
+	old = *block_cfg();
+	memcpy(cfg, from, size);
+	ret = blocks_changed(which);
+	if (ret && isp.running)
+		blocks = old;
+	pthread_mutex_unlock(&lock);
+	return ret ? FH_ERR_MEMSIZE_UNDERFLOW : 0;
+}
+
+static FH_SINT32 get_block(void *to, const void *cfg, size_t size)
+{
+	if (!to)
+		return FH_ERR_NULL_POINTER;
+	pthread_mutex_lock(&lock);
+	block_cfg();
+	memcpy(to, cfg, size);
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
 
 /*
- * Of the correction of wrong pixels, if the driver has it on: the enable, the
- * mode and the thresholds by gain. ctrl_mode and the strength are only kept.
+ * What acts of each, beside its enable:
+ * the temporal noise filter: the curve and the strength by gain, the ratio
+ * and the level;
+ * the one on the sensor's pattern: the strength by gain;
+ * the one for chroma: the strength and the two bounds by gain;
+ * wrong pixels: the mode and the thresholds by gain.
+ * The rest is only kept.
  */
+EXPORT FH_SINT32 API_ISP_SetNr3dCfg(ISP_NR3D_CFG *pstNr3dCfg)
+{
+	return set_block(FH_ISP_NR_TEMPORAL, &blocks.nr3d, pstNr3dCfg,
+			 sizeof(blocks.nr3d));
+}
+
+EXPORT FH_SINT32 API_ISP_GetNr3dCfg(ISP_NR3D_CFG *pstNr3dCfg)
+{
+	return get_block(pstNr3dCfg, &blocks.nr3d, sizeof(blocks.nr3d));
+}
+
+EXPORT FH_SINT32 API_ISP_SetNR2DCfg(ISP_NR2D_CFG *pstNr2dCfg)
+{
+	return set_block(FH_ISP_NR_SPATIAL, &blocks.nr2d, pstNr2dCfg,
+			 sizeof(blocks.nr2d));
+}
+
+EXPORT FH_SINT32 API_ISP_GetNR2DCfg(ISP_NR2D_CFG *pstNr2dCfg)
+{
+	return get_block(pstNr2dCfg, &blocks.nr2d, sizeof(blocks.nr2d));
+}
+
+EXPORT FH_SINT32 API_ISP_SetYnrCfg(ISP_YNR_CFG *pstYnrCfg)
+{
+	return set_block(FH_ISP_NR_SPATIAL, &blocks.ynr, pstYnrCfg,
+			 sizeof(blocks.ynr));
+}
+
+EXPORT FH_SINT32 API_ISP_GetYnrCfg(ISP_YNR_CFG *pstYnrCfg)
+{
+	return get_block(pstYnrCfg, &blocks.ynr, sizeof(blocks.ynr));
+}
+
+EXPORT FH_SINT32 API_ISP_SetCnrCfg(ISP_CNR_CFG *pstCnrCfg)
+{
+	return set_block(FH_ISP_NR_SPATIAL, &blocks.cnr, pstCnrCfg,
+			 sizeof(blocks.cnr));
+}
+
+EXPORT FH_SINT32 API_ISP_GetCnrCfg(ISP_CNR_CFG *pstCnrCfg)
+{
+	return get_block(pstCnrCfg, &blocks.cnr, sizeof(blocks.cnr));
+}
+
 EXPORT FH_SINT32 API_ISP_SetDynamicDpc(DYNAMIC_DPC_CFG *pstDynamicDpc)
 {
-	if (!pstDynamicDpc)
-		return FH_ERR_NULL_POINTER;
-	pthread_mutex_lock(&lock);
-	dpc_cfg = *pstDynamicDpc;
-	dpc_set = true;
-	pthread_mutex_unlock(&lock);
-	return 0;
+	return set_block(FH_ISP_DEAD_PIXELS, &blocks.dpc, pstDynamicDpc,
+			 sizeof(blocks.dpc));
 }
 
 EXPORT FH_SINT32 API_ISP_GetDynamicDpc(DYNAMIC_DPC_CFG *pstDynamicDpc)
 {
-	if (!pstDynamicDpc)
-		return FH_ERR_NULL_POINTER;
-	pthread_mutex_lock(&lock);
-	if (!dpc_set)
-		dpc_default(&dpc_cfg);
-	*pstDynamicDpc = dpc_cfg;
-	pthread_mutex_unlock(&lock);
-	return 0;
+	return get_block(pstDynamicDpc, &blocks.dpc, sizeof(blocks.dpc));
 }
 
-/* Of the sharpening, if the driver has it on: the enable */
 EXPORT FH_SINT32 API_ISP_SetApcCfg(ISP_APC_CFG *pstApcCfg)
 {
-	if (!pstApcCfg)
-		return FH_ERR_NULL_POINTER;
-	pthread_mutex_lock(&lock);
-	apc_cfg = *pstApcCfg;
-	apc_set = true;
-	pthread_mutex_unlock(&lock);
-	return 0;
+	return set_block(FH_ISP_SHARPENING, &blocks.apc, pstApcCfg,
+			 sizeof(blocks.apc));
 }
 
 EXPORT FH_SINT32 API_ISP_GetApcCfg(ISP_APC_CFG *pstApcCfg)
 {
-	if (!pstApcCfg)
-		return FH_ERR_NULL_POINTER;
-	pthread_mutex_lock(&lock);
-	if (!apc_set) {
-		memset(&apc_cfg, 0, sizeof(apc_cfg));
-		apc_cfg.bApcEn = 1;
-	}
-	*pstApcCfg = apc_cfg;
-	pthread_mutex_unlock(&lock);
-	return 0;
+	return get_block(pstApcCfg, &blocks.apc, sizeof(blocks.apc));
 }
 
-/* Of the tone mapping, if the driver has it on: the enable, bLtmHwEn */
 EXPORT FH_SINT32 API_ISP_SetLtmCfg(ISP_LTM_CFG *pstLtmCfg)
 {
-	if (!pstLtmCfg)
-		return FH_ERR_NULL_POINTER;
-	pthread_mutex_lock(&lock);
-	ltm_cfg = *pstLtmCfg;
-	ltm_set = true;
-	pthread_mutex_unlock(&lock);
-	return 0;
+	return set_block(FH_ISP_TONE_MAPPING, &blocks.ltm, pstLtmCfg,
+			 sizeof(blocks.ltm));
 }
 
 EXPORT FH_SINT32 API_ISP_GetLtmCfg(ISP_LTM_CFG *pstLtmCfg)
 {
-	if (!pstLtmCfg)
-		return FH_ERR_NULL_POINTER;
-	pthread_mutex_lock(&lock);
-	if (!ltm_set) {
-		memset(&ltm_cfg, 0, sizeof(ltm_cfg));
-		ltm_cfg.bLtmHwEn = 1;
-	}
-	*pstLtmCfg = ltm_cfg;
-	pthread_mutex_unlock(&lock);
-	return 0;
+	return get_block(pstLtmCfg, &blocks.ltm, sizeof(blocks.ltm));
 }
 
 /* bayer: the pattern the turned picture starts with */

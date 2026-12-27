@@ -53,12 +53,7 @@
 #define CNR_DECAY(n)		(0xb4c + (n) * 4)
 #define CNR_DECAY_POINTS	112
 
-static const uint8_t nr2d_strength[GAIN_NODES] = {
-	4, 6, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48,
-};
-static const uint8_t cnr_strength[GAIN_NODES] = {
-	4, 4, 6, 10, 16, 20, 26, 32, 40, 48, 56, 64,
-};
+#define NR_ANY			(FH_ISP_NR_SPATIAL | FH_ISP_NR_TEMPORAL)
 
 static void wr(struct isp *isp, unsigned int reg, uint32_t val)
 {
@@ -79,21 +74,42 @@ unsigned int at_gain(const uint8_t *map, unsigned int gain)
 		base / 2) / base;
 }
 
-void noise_default(ISP_NR3D_CFG *cfg)
+void noise_default(struct isp_block_cfg *cfg)
 {
 	static const uint8_t curve[GAIN_NODES] = {
 		0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 4, 4,
 	};
+	static const uint8_t nr2d[GAIN_NODES] = {
+		4, 6, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48,
+	};
+	static const uint8_t cnr[GAIN_NODES] = {
+		4, 4, 6, 10, 16, 20, 26, 32, 40, 48, 56, 64,
+	};
 
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->bNR3DEn = 1;
-	cfg->bGainMappingEn = 1;
-	cfg->u08CoeffMapIdx = 1;
-	cfg->u08RefCoeffRatio = 8;
-	cfg->u08Dc = 12;
-	cfg->u08MtStr = 16;
-	memcpy(cfg->u08CoefIdxMap, curve, sizeof(curve));
-	memset(cfg->u08MtStrMap, 16, sizeof(cfg->u08MtStrMap));
+	cfg->nr3d.bGainMappingEn = 1;
+	cfg->nr3d.u08CoeffMapIdx = 1;
+	cfg->nr3d.u08RefCoeffRatio = 8;
+	cfg->nr3d.u08Dc = 12;
+	cfg->nr3d.u08MtStr = 16;
+	memcpy(cfg->nr3d.u08CoefIdxMap, curve, sizeof(curve));
+	memset(cfg->nr3d.u08MtStrMap, 16, sizeof(cfg->nr3d.u08MtStrMap));
+
+	cfg->nr2d.bGainMappingEn = 1;
+	cfg->nr2d.u08Str = nr2d[0];
+	memcpy(cfg->nr2d.u08StrMap, nr2d, sizeof(nr2d));
+
+	cfg->cnr.bGainMappingEn = 1;
+	cfg->cnr.u08CnrStr = cnr[0];
+	cfg->cnr.u08ColThl = 24;
+	cfg->cnr.u08ColThh = 48;
+	memcpy(cfg->cnr.u08StrMap, cnr, sizeof(cnr));
+	memset(cfg->cnr.u08ColThlMap, 24, sizeof(cfg->cnr.u08ColThlMap));
+	memset(cfg->cnr.u08ColThhMap, 48, sizeof(cfg->cnr.u08ColThhMap));
+}
+
+static uint64_t square_of(unsigned int gain)
+{
+	return (uint64_t)gain * gain;
 }
 
 /*
@@ -101,14 +117,18 @@ void noise_default(ISP_NR3D_CFG *cfg)
  * light and with the gain, the other by the square of the gain above a base.
  * At 1x that is what the vendor's program starts with.
  */
-void noise_update(struct isp *isp, const ISP_NR3D_CFG *cfg, unsigned int gain)
+void noise_update(struct isp *isp, const struct isp_block_cfg *config,
+		  unsigned int gain)
 {
+	const ISP_NR3D_CFG *cfg = &config->nr3d;
+	const ISP_CNR_CFG *cnr = &config->cnr;
+	bool spatial = isp->target & FH_ISP_NR_SPATIAL;
+	bool every = isp->target & FH_ISP_NR_SPATIAL_ALL;
 	struct isp_noise *n = &isp->look.noise;
 	const struct isp_tuning *t = &isp->tuning;
-	uint64_t square = (uint64_t)gain * gain;
+	uint64_t square = square_of(gain);
 	unsigned int s;
 
-	n->nr3d.on = cfg->bNR3DEn;
 	n->nr3d.curve = cfg->u08CoeffMapIdx;
 	s = cfg->u08MtStr;
 	if (cfg->bGainMappingEn) {
@@ -122,17 +142,39 @@ void noise_update(struct isp *isp, const ISP_NR3D_CFG *cfg, unsigned int gain)
 	square = s * (128 + (square + 0x1000) / 0x2000) / 16;
 	n->nr3d.floor = square > 0x7ffff ? 0x7ffff : square;
 
-	s = at_gain(nr2d_strength, gain);
-	n->nr2d = (uint32_t)NR2D_SHIFT << 28 |
-		  min_u32((s * (16 + (((uint64_t)gain * gain + 0x20000) >> 18)) +
-			   8) / 16, 0x7ffff) << 8 |
-		  min_u32((s * (16 + (gain + 128) / 256) + 8) / 16, 255);
+	/* A filter that is off has what there is behind a reset */
+	n->nr2d = 0;
+	memset(&n->ynr, 0, sizeof(n->ynr));
+	memset(&n->cnr, 0, sizeof(n->cnr));
+	if (spatial && (every || config->nr2d.bNR2DEn)) {
+		s = config->nr2d.bGainMappingEn ?
+		    at_gain(config->nr2d.u08StrMap, gain) :
+		    config->nr2d.u08Str;
+		n->nr2d = (uint32_t)NR2D_SHIFT << 28 |
+			  min_u32((s * (16 + ((square_of(gain) + 0x20000) >>
+					      18)) + 8) / 16, 0x7ffff) << 8 |
+			  min_u32((s * (16 + (gain + 128) / 256) + 8) / 16,
+				  255);
+	}
+	if (spatial && (every || config->ynr.bYnrEn)) {
+		memcpy(n->ynr.threshold, t->ynr.threshold,
+		       sizeof(n->ynr.threshold));
+		memcpy(n->ynr.strength, t->ynr.strength,
+		       sizeof(n->ynr.strength));
+	}
+	if (spatial && (every || cnr->bCnrEn)) {
+		bool map = cnr->bGainMappingEn;
 
-	memcpy(n->ynr.threshold, t->ynr.threshold, sizeof(n->ynr.threshold));
-	memcpy(n->ynr.strength, t->ynr.strength, sizeof(n->ynr.strength));
-	n->cnr.strength = at_gain(cnr_strength, gain);
-	n->cnr.low = 24;
-	n->cnr.high = 48;
+		n->cnr.strength = map ? at_gain(cnr->u08StrMap, gain) :
+					cnr->u08CnrStr;
+		n->cnr.strength = n->cnr.strength ? n->cnr.strength * 4 : 1;
+		n->cnr.low = map ? at_gain(cnr->u08ColThlMap, gain) :
+				   cnr->u08ColThl;
+		n->cnr.high = map ? at_gain(cnr->u08ColThhMap, gain) :
+				    cnr->u08ColThh;
+		if (n->cnr.high <= n->cnr.low)
+			n->cnr.high = n->cnr.low + 1;
+	}
 }
 
 /* The share of the present picture by how far a point is off the last one */
@@ -236,7 +278,7 @@ static void set_nr3d(struct isp *isp, bool all)
 {
 	const struct isp_noise *n = &isp->look.noise;
 	const struct isp_noise *old = &isp->applied.noise;
-	bool on = isp->filters & FH_ISP_NR_TEMPORAL && n->nr3d.on;
+	bool on = isp->filters & isp->target & FH_ISP_NR_TEMPORAL;
 	uint32_t shot = n->nr3d.shot * 0x10001;
 	unsigned int i;
 
@@ -289,9 +331,12 @@ static void set_ynr(struct isp *isp)
 static void set_cnr(struct isp *isp)
 {
 	const struct isp_noise *n = &isp->look.noise;
-	uint32_t strength = n->cnr.strength * 4;
 
-	wr(isp, CNR_STRENGTH, (strength ? strength : 1) |
+	if (!n->cnr.strength) {
+		wr(isp, CNR_STRENGTH, 0);
+		return;
+	}
+	wr(isp, CNR_STRENGTH, n->cnr.strength |
 			      0x1000 / (n->cnr.high - n->cnr.low) << 16);
 	wr(isp, CNR_SATURATION, 0x1414 | (uint32_t)n->cnr.low << 16 |
 				(uint32_t)n->cnr.high << 24);
@@ -306,7 +351,7 @@ void noise_init(struct isp *isp)
 	unsigned int i;
 
 	isp->nr3d_mine = false;
-	if (!(isp->filters & FH_ISP_NR_SPATIAL))
+	if (!(isp->filters & NR_ANY))
 		return;
 
 	if (isp->filters & FH_ISP_NR_TEMPORAL) {
@@ -335,7 +380,7 @@ void noise_apply(struct isp *isp, bool all)
 	const struct isp_noise *old = &isp->applied.noise;
 	unsigned int i;
 
-	if (!(isp->filters & FH_ISP_NR_SPATIAL))
+	if (!(isp->filters & NR_ANY))
 		return;
 	set_nr3d(isp, all);
 	if (all || n->nr2d != old->nr2d)

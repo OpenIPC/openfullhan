@@ -11,8 +11,6 @@
 #include "fh_media_uapi.h"
 #include "isp.h"
 
-#define INPUT			0x028
-#define INPUT_TONE_BYPASS	(1u << 22)
 #define SIZE			0x138
 
 /* The lower a threshold, the more is taken for wrong */
@@ -41,12 +39,6 @@
 #define TONE_GRID		0x604
 #define TONE_GRID_SECOND	0x20
 
-static const uint8_t dpc_light[GAIN_NODES] = {
-	96, 96, 80, 64, 56, 48, 40, 32, 28, 24, 24, 24,
-};
-static const uint8_t dpc_dark[GAIN_NODES] = {
-	128, 128, 112, 96, 80, 72, 64, 56, 48, 48, 48, 48,
-};
 /* Q6 of what the vendor's program starts with: less for noise */
 static const uint8_t tone_detail[GAIN_NODES] = {
 	64, 64, 60, 56, 48, 40, 32, 24, 20, 16, 16, 16,
@@ -63,22 +55,31 @@ static void update(struct isp *isp, unsigned int reg, uint32_t mask,
 	wr(isp, reg, (isp->regs[reg / 4] & ~mask) | val);
 }
 
-void dpc_default(DYNAMIC_DPC_CFG *cfg)
+void blocks_default(struct isp_block_cfg *cfg)
 {
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->bDpcEn = 1;
-	cfg->bGainMappingEn = 1;
-	cfg->u08DpcMode = 3;
-	memcpy(cfg->u08WhiteThr, dpc_light, sizeof(dpc_light));
-	memcpy(cfg->u08BlackThr, dpc_dark, sizeof(dpc_dark));
-	cfg->u08wdc = dpc_light[0];
-	cfg->u08bdc = dpc_dark[0];
+	static const uint8_t light[GAIN_NODES] = {
+		96, 96, 80, 64, 56, 48, 40, 32, 28, 24, 24, 24,
+	};
+	static const uint8_t dark[GAIN_NODES] = {
+		128, 128, 112, 96, 80, 72, 64, 56, 48, 48, 48, 48,
+	};
+
+	cfg->dpc.bGainMappingEn = 1;
+	cfg->dpc.u08DpcMode = 3;
+	memcpy(cfg->dpc.u08WhiteThr, light, sizeof(light));
+	memcpy(cfg->dpc.u08BlackThr, dark, sizeof(dark));
+	cfg->dpc.u08wdc = light[0];
+	cfg->dpc.u08bdc = dark[0];
+	/* The tone mapping has two enables, and is on with both */
+	cfg->ltm.bLtmHwEn = 1;
 }
 
-void blocks_update(struct isp *isp, const DYNAMIC_DPC_CFG *dpc,
-		   bool sharpen, bool tone, unsigned int gain)
+/* A block that is off has what there is behind a reset */
+void blocks_update(struct isp *isp, const struct isp_block_cfg *cfg,
+		   unsigned int gain)
 {
 	static const uint8_t start[4] = { 0x80, 0x60, 0xe0, 0x80 };
+	const DYNAMIC_DPC_CFG *dpc = &cfg->dpc;
 	struct isp_blocks *b = &isp->look.blocks;
 	const struct isp_tuning *t = &isp->tuning;
 	unsigned int i, scale = at_gain(tone_detail, gain);
@@ -86,7 +87,8 @@ void blocks_update(struct isp *isp, const DYNAMIC_DPC_CFG *dpc,
 	/* Cleared, padding too: it is compared */
 	memset(b, 0, sizeof(*b));
 
-	b->dpc.mode = dpc->bDpcEn ? dpc->u08DpcMode & 3 : 0;
+	b->dpc.mode = isp->target & FH_ISP_DEAD_PIXELS ?
+		      dpc->u08DpcMode & 3 : 0;
 	b->dpc.light[0] = dpc->bGainMappingEn ?
 			  at_gain(dpc->u08WhiteThr, gain) : dpc->u08wdc;
 	b->dpc.dark[0] = dpc->bGainMappingEn ?
@@ -94,14 +96,14 @@ void blocks_update(struct isp *isp, const DYNAMIC_DPC_CFG *dpc,
 	b->dpc.light[1] = b->dpc.light[0];
 	b->dpc.dark[1] = b->dpc.dark[0];
 	/* Noise has pairs of its own at a low gain */
-	b->dpc.pairs = gain >= 16 * 64;
+	b->dpc.pairs = b->dpc.mode && gain >= 16 * 64;
 
 	for (i = 0; i < 2; i++) {
-		b->apc.gain[i] = sharpen ? t->apc.gain[i] : 0;
+		b->apc.gain[i] = isp->target & FH_ISP_SHARPENING ?
+				 t->apc.gain[i] : 0;
 		b->apc.limit[i] = t->apc.strength[i];
 	}
 
-	b->tone.bypass = !tone;
 	for (i = 0; i < 4; i++)
 		b->tone.detail[i] = (start[i] * scale + 32) / 64;
 }
@@ -134,11 +136,8 @@ static void set_apc(struct isp *isp)
 
 static void set_tone(struct isp *isp)
 {
-	const struct isp_blocks *b = &isp->look.blocks;
-	const uint8_t *d = b->tone.detail;
+	const uint8_t *d = isp->look.blocks.tone.detail;
 
-	update(isp, INPUT, INPUT_TONE_BYPASS,
-	       b->tone.bypass ? INPUT_TONE_BYPASS : 0);
 	wr(isp, TONE_DETAIL, d[0] | d[1] << 8 | d[2] << 16 |
 			     (uint32_t)d[3] << 24);
 }
@@ -189,14 +188,15 @@ static void init_apc(struct isp *isp)
 			wr(isp, APC_PATH(p, i), path[p][i]);
 }
 
-/* For a stopped image processor, behind FH_ISP_PREPARE */
-void blocks_init(struct isp *isp)
+/* The tone mapping's only for a stopped image processor */
+void blocks_init(struct isp *isp, uint32_t which)
 {
-	if (isp->filters & FH_ISP_TONE_MAPPING)
+	which &= isp->filters;
+	if (which & FH_ISP_TONE_MAPPING)
 		init_tone(isp);
-	if (isp->filters & FH_ISP_SHARPENING)
+	if (which & FH_ISP_SHARPENING)
 		init_apc(isp);
-	if (isp->filters & FH_ISP_DEAD_PIXELS) {
+	if (which & FH_ISP_DEAD_PIXELS) {
 		wr(isp, DPC_FLICKER, 0);
 		wr(isp, DPC_FLICKER_SLOPE, 0x3ff);
 		wr(isp, DPC_MEDIAN, 0xffffffff);
@@ -204,18 +204,21 @@ void blocks_init(struct isp *isp)
 	}
 }
 
-void blocks_apply(struct isp *isp, bool all)
+/* What differs from the last time, and everything of the ones in all */
+void blocks_apply(struct isp *isp, uint32_t all)
 {
 	const struct isp_blocks *b = &isp->look.blocks;
 	const struct isp_blocks *old = &isp->applied.blocks;
+	uint32_t on = isp->filters;
 
-	if (isp->filters & FH_ISP_DEAD_PIXELS &&
-	    (all || memcmp(&b->dpc, &old->dpc, sizeof(b->dpc))))
+	all &= on;
+	if (all & FH_ISP_DEAD_PIXELS || (on & FH_ISP_DEAD_PIXELS &&
+	    memcmp(&b->dpc, &old->dpc, sizeof(b->dpc))))
 		set_dpc(isp);
-	if (isp->filters & FH_ISP_SHARPENING &&
-	    (all || memcmp(&b->apc, &old->apc, sizeof(b->apc))))
+	if (all & FH_ISP_SHARPENING || (on & FH_ISP_SHARPENING &&
+	    memcmp(&b->apc, &old->apc, sizeof(b->apc))))
 		set_apc(isp);
-	if (isp->filters & FH_ISP_TONE_MAPPING &&
-	    (all || memcmp(&b->tone, &old->tone, sizeof(b->tone))))
+	if (all & FH_ISP_TONE_MAPPING || (on & FH_ISP_TONE_MAPPING &&
+	    memcmp(&b->tone, &old->tone, sizeof(b->tone))))
 		set_tone(isp);
 }

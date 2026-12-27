@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * A sensor library to H.264 through the media libraries:
- * isp-test LIBRARY OUTPUT [late]
+ * isp-test LIBRARY OUTPUT [late] [before=BLOCKS] [during=BLOCKS]
+ *	[switch=BLOCKS] [full] [kill]
  *
  * Exposure and white balance have to settle, take what the caller sets and
  * come back from a pause. With late, the scaler gets its size only after the
  * image processor was started.
  *
+ * The others are for the blocks alone, in short: enabled before the start,
+ * or while pictures run, or each on, off, on and off again. BLOCKS is of t
+ * and p, y and c, the noise filters (temporal, on the pattern, luma and
+ * chroma), l, a and d: tone mapping, sharpening and dead pixels; or - for
+ * none. With full there is no memory for t and l during. kill ends it as it
+ * stands.
+ *
  * Copyright (C) 2026 OpenIPC
  */
+#define _FILE_OFFSET_BITS 64
+
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -24,6 +37,7 @@
 #include "isp/isp_api.h"
 #include "isp/isp_awb_cb.h"
 #include "isp/isp_enum.h"
+#include "fh_media_uapi.h"
 
 #define CHECK(call) do {						\
 	int ret_ = (call);						\
@@ -160,13 +174,140 @@ static void settled(const char *name, int target)
 		exit(1);
 }
 
-int main(int argc, char **argv)
+#define SWITCH(type, name, field) do {					\
+	type cfg_;							\
+	CHECK(API_ISP_Get##name(&cfg_));				\
+	cfg_.field = on;						\
+	return API_ISP_Set##name(&cfg_);				\
+} while (0)
+
+static int block(char which, int on)
 {
-	ISP_AWB_GAIN held;
+	switch (which) {
+	case 't':
+		SWITCH(ISP_NR3D_CFG, Nr3dCfg, bNR3DEn);
+	case 'p':
+		SWITCH(ISP_NR2D_CFG, NR2DCfg, bNR2DEn);
+	case 'y':
+		SWITCH(ISP_YNR_CFG, YnrCfg, bYnrEn);
+	case 'c':
+		SWITCH(ISP_CNR_CFG, CnrCfg, bCnrEn);
+	case 'l':
+		SWITCH(ISP_LTM_CFG, LtmCfg, bLtmEn);
+	case 'a':
+		SWITCH(ISP_APC_CFG, ApcCfg, bApcEn);
+	case 'd':
+		SWITCH(DYNAMIC_DPC_CFG, DynamicDpc, bDpcEn);
+	}
+	return 0;
+}
+
+/* All off, and what is set without an enable has none on */
+static void blocks_off(void)
+{
+	ISP_NR3D_CFG nr;
+	ISP_NR2D_CFG nr2;
+	ISP_YNR_CFG ynr;
+	ISP_CNR_CFG cnr;
 	DYNAMIC_DPC_CFG dpc;
 	ISP_LTM_CFG ltm;
 	ISP_APC_CFG apc;
-	ISP_NR3D_CFG nr;
+
+	CHECK(!API_ISP_SetNr3dCfg(NULL) || !API_ISP_GetDynamicDpc(NULL));
+	CHECK(API_ISP_GetNr3dCfg(&nr) || nr.bNR3DEn || !nr.u08MtStr);
+	CHECK(API_ISP_GetNR2DCfg(&nr2) || nr2.bNR2DEn || !nr2.u08Str);
+	CHECK(API_ISP_GetYnrCfg(&ynr) || ynr.bYnrEn);
+	CHECK(API_ISP_GetCnrCfg(&cnr) || cnr.bCnrEn || !cnr.u08CnrStr);
+	CHECK(API_ISP_GetDynamicDpc(&dpc) || dpc.bDpcEn || !dpc.u08wdc);
+	CHECK(API_ISP_GetApcCfg(&apc) || apc.bApcEn);
+	CHECK(API_ISP_GetLtmCfg(&ltm) || ltm.bLtmEn);
+	nr.u08MtStr++;
+	dpc.u08wdc++;
+	CHECK(API_ISP_SetNr3dCfg(&nr) || API_ISP_SetNR2DCfg(&nr2) ||
+	      API_ISP_SetYnrCfg(&ynr) || API_ISP_SetCnrCfg(&cnr) ||
+	      API_ISP_SetDynamicDpc(&dpc) || API_ISP_SetApcCfg(&apc) ||
+	      API_ISP_SetLtmCfg(&ltm));
+	CHECK(API_ISP_GetNr3dCfg(&nr) || nr.bNR3DEn || nr.u08MtStr != 17);
+}
+
+/* What others can still have of the driver's memory */
+static int memory_full(void)
+{
+	int fd = open("/dev/fh_media", O_RDWR);
+	struct fh_media_buf buf;
+
+	CHECK(fd < 0);
+	for (buf.size = 1 << 24; buf.size >= 4096; buf.size /= 2) {
+		unsigned int size = buf.size;
+
+		while (!ioctl(fd, FH_MEDIA_ALLOC, &buf))
+			buf.size = size;
+		buf.size = size;
+	}
+	return fd;
+}
+
+static const char *word(int argc, char **argv, const char *name)
+{
+	size_t len = strlen(name);
+	int i;
+
+	for (i = 3; i < argc; i++)
+		if (!strncmp(argv[i], name, len))
+			return argv[i] + len;
+	return NULL;
+}
+
+static void block_runs(int argc, char **argv)
+{
+	const char *c, *during = word(argc, argv, "during=");
+	int fd = -1, full = !!word(argc, argv, "full");
+
+	run("start", 2);
+	if (full)
+		fd = memory_full();
+	for (c = during ? during : ""; *c; c++) {
+		int ret = block(*c, 1);
+
+		if (full && (*c == 't' || *c == 'l')) {
+			CHECK(!ret);
+			/* It is as it was */
+			CHECK(block(*c, 0));
+		} else {
+			CHECK(ret);
+		}
+	}
+	if (full) {
+		/* One a start had no memory for is not in the way of others */
+		CHECK(API_ISP_Pause());
+		CHECK(block('t', 1));
+		CHECK(API_ISP_Resume());
+		run("without", 1);
+		CHECK(block('a', 0) || block('a', 1));
+		CHECK(!block('t', 1));
+		close(fd);
+		CHECK(block('t', 1));
+	}
+	run("during", 2);
+	for (c = word(argc, argv, "switch=") ?: ""; *c; c++) {
+		int on;
+
+		for (on = 1; on < 5; on++) {
+			CHECK(block(*c, on % 2));
+			run(on % 2 ? "on" : "off", 1);
+		}
+	}
+	settled("end", 116);
+	if (word(argc, argv, "kill")) {
+		puts("PASSED so far");
+		raise(SIGKILL);
+	}
+}
+
+int main(int argc, char **argv)
+{
+	const char *c, *before = word(argc, argv, "before=");
+	ISP_AWB_GAIN held;
 	struct isp_sensor_if *(*create)(void);
 	FH_UINT32 *bayer, addr, size;
 	struct isp_sensor_if *sensor;
@@ -178,7 +319,7 @@ int main(int argc, char **argv)
 	ISP_AWB_GAIN gain;
 	ISP_SAT_CFG sat;
 	pthread_t thread;
-	int late = argc == 4;
+	int late = !!word(argc, argv, "late");
 	void *lib;
 
 	if (argc < 3)
@@ -205,6 +346,8 @@ int main(int argc, char **argv)
 	CHECK(API_ISP_SensorInit());
 	CHECK(API_ISP_SetSensorFmt(input.u32Height == 720 ? FORMAT_720P25 :
 							    FORMAT_1080P25));
+	for (c = before ? before : ""; *c; c++)
+		CHECK(block(*c, 1));
 	CHECK(API_ISP_Init());
 	CHECK(API_ISP_LoadIspParam((char *)(uintptr_t)addr));
 	CHECK(pthread_create(&thread, NULL, isp_thread, NULL));
@@ -214,6 +357,11 @@ int main(int argc, char **argv)
 		scaler_open();
 	}
 	encoder_open();
+
+	if (argc > 3 + late) {
+		block_runs(argc, argv);
+		goto end;
+	}
 
 	run("start", 4);
 	settled("start", 116);
@@ -272,30 +420,12 @@ int main(int argc, char **argv)
 	      held.u16Bgain < 600);
 	CHECK(awb_registerCallback(&(struct awb_callback) {
 		mockCb_setWbCfg, mockCb_setWbGain, mockCb_getWbGain }));
-	CHECK(API_ISP_GetNr3dCfg(&nr));
-	CHECK(!nr.bNR3DEn);
-	nr.bNR3DEn = 0;
-	CHECK(API_ISP_SetNr3dCfg(&nr));
-	run("let go", 1);
-	nr.bNR3DEn = 1;
-	CHECK(API_ISP_SetNr3dCfg(&nr));
-
-	/* The blocks that are off unless the driver has them on */
-	CHECK(!API_ISP_SetDynamicDpc(NULL));
-	CHECK(API_ISP_GetDynamicDpc(&dpc) || !dpc.bDpcEn);
-	CHECK(API_ISP_GetApcCfg(&apc) || !apc.bApcEn);
-	CHECK(API_ISP_GetLtmCfg(&ltm) || !ltm.bLtmHwEn);
-	dpc.bDpcEn = apc.bApcEn = ltm.bLtmHwEn = 0;
-	CHECK(API_ISP_SetDynamicDpc(&dpc) || API_ISP_SetApcCfg(&apc) ||
-	      API_ISP_SetLtmCfg(&ltm));
-	run("let go", 1);
-	dpc.bDpcEn = apc.bApcEn = ltm.bLtmHwEn = 1;
-	CHECK(API_ISP_SetDynamicDpc(&dpc) || API_ISP_SetApcCfg(&apc) ||
-	      API_ISP_SetLtmCfg(&ltm));
+	blocks_off();
 	run("let go", 1);
 	settled("let go", 116);
 	CHECK(API_ISP_DetectPicSize());
 
+end:
 	stop = 1;
 	pthread_join(thread, NULL);
 	fclose(out);
