@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "isp/isp_api.h"
+#include "isp/isp_awb_cb.h"
 #include "isp/3a/ae-controller.h"
 #include "isp/3a/awb-controller.h"
 #include "isp/3a/fh8626-3ad.h"

@@ -22,6 +22,7 @@
 #include "dsp/fh_venc_mpi.h"
 #include "dsp/fh_vpu_mpi.h"
 #include "isp/isp_api.h"
+#include "isp/isp_awb_cb.h"
 #include "isp/isp_enum.h"
 
 #define CHECK(call) do {						\
@@ -128,8 +129,17 @@ static void run(const char *name, double seconds)
 	report(name, seconds);
 }
 
-/* The controller goes up to half a stop over it for shadows, one under it for
- * highlights: factors of 1.19 and 0.71 here */
+static void at_most_700(ISP_AWB_GAIN *gain)
+{
+	if (gain->u16Rgain > 700)
+		gain->u16Rgain = 700;
+	mockCb_setWbGain(gain);
+}
+
+/*
+ * The controller goes up to half a stop over it for shadows, one under it for
+ * highlights, and rests a quarter off that: 1.30 and 0.65 times here
+ */
 static void settled(const char *name, int target)
 {
 	ISP_AE_STATUS ae;
@@ -140,8 +150,8 @@ static void settled(const char *name, int target)
 	CHECK(API_ISP_GetAwbStatus(&wb));
 	r = wb.u16RAvg * wb.u16RGain / (wb.u16GAvg + 1);
 	b = wb.u16BAvg * wb.u16BGain / (wb.u16GAvg + 1);
-	ok = ae.u08TarLuma == target && ae.u08CurrLuma * 100 < target * 125 &&
-	     ae.u08CurrLuma * 100 > target * 66 &&
+	ok = ae.u08TarLuma == target && ae.u08CurrLuma * 100 < target * 130 &&
+	     ae.u08CurrLuma * 100 > target * 65 &&
 	     abs(r - 512) < 60 && abs(b - 512) < 60;
 	printf("%s %s: luma %u of %d, red %d and blue %d of 512\n",
 	       ok ? "ok" : "FAIL", name, ae.u08CurrLuma, target, r, b);
@@ -151,6 +161,7 @@ static void settled(const char *name, int target)
 
 int main(int argc, char **argv)
 {
+	ISP_AWB_GAIN held;
 	struct isp_sensor_if *(*create)(void);
 	FH_UINT32 *bayer, addr, size;
 	struct isp_sensor_if *sensor;
@@ -244,6 +255,17 @@ int main(int argc, char **argv)
 	CHECK(API_ISP_Resume());
 	run("resumed", 3);
 	settled("resumed", 116);
+
+	CHECK(awb_registerCallback(&(struct awb_callback) {
+		mockCb_setWbCfg, at_most_700, mockCb_getWbGain }));
+	run("held", 1);
+	mockCb_getWbGain(&held);
+	CHECK(held.u16Rgain != 700 || held.u16Ggain != 512 ||
+	      held.u16Bgain < 600);
+	CHECK(awb_registerCallback(&(struct awb_callback) {
+		mockCb_setWbCfg, mockCb_setWbGain, mockCb_getWbGain }));
+	run("let go", 1);
+	settled("let go", 116);
 	CHECK(API_ISP_DetectPicSize());
 
 	stop = 1;

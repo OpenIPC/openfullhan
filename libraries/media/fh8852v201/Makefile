@@ -26,7 +26,7 @@ libadvapi_osd-objs := advapi/osd.o
 libadvapi_osd-libs := libdsp.so
 libacw_mpi-objs := acw/acw.o
 libadvapi-objs := stub/stub.o
-libhd_rpc-objs := stub/stub.o
+libhd_rpc-objs := rpc/hd.o
 
 all: $(LIBS)
 

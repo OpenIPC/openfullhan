@@ -138,6 +138,40 @@ static void exposure(struct isp *isp, const struct isp_sensor *s)
 	ae_controller_commit(ae, isp->grid.sequence);
 }
 
+#define EXPORT __attribute__((visibility("default")))
+
+/* The gains the calls below are about */
+static ISP_AWB_GAIN awb_gain;
+
+EXPORT void mockCb_setWbCfg(void)
+{
+}
+
+EXPORT void mockCb_setWbGain(ISP_AWB_GAIN *gain)
+{
+	awb_gain.u16Rgain = clamp_u32(gain->u16Rgain, 1, AWB_MAX_GAIN_Q9);
+	awb_gain.u16Ggain = clamp_u32(gain->u16Ggain, 1, AWB_MAX_GAIN_Q9);
+	awb_gain.u16Bgain = clamp_u32(gain->u16Bgain, 1, AWB_MAX_GAIN_Q9);
+}
+
+EXPORT void mockCb_getWbGain(ISP_AWB_GAIN *gain)
+{
+	*gain = awb_gain;
+}
+
+static struct awb_callback awb_cb = {
+	mockCb_setWbCfg, mockCb_setWbGain, mockCb_getWbGain,
+};
+
+EXPORT FH_SINT32 awb_registerCallback(const struct awb_callback *callback)
+{
+	if (!callback || !callback->set_gain)
+		return -1;
+	awb_cb = *callback;
+
+	return 0;
+}
+
 static void white_balance(struct isp *isp)
 {
 	const AWB_ENABLE_CFG *en = &isp->awb_cfg.stAwbEnableCfg;
@@ -161,10 +195,16 @@ static void white_balance(struct isp *isp)
 		wb[1] = clamp_u32(m->u16Ggain, 1, AWB_MAX_GAIN_Q9);
 		wb[2] = clamp_u32(m->u16Bgain, 1, AWB_MAX_GAIN_Q9);
 	} else if (!isp->awb_set || en->bAwbEn) {
+		ISP_AWB_GAIN found;
+
 		awb_controller_update(awb, g);
-		wb[0] = awb->current_gain_r;
-		wb[1] = awb->current_gain_g;
-		wb[2] = awb->current_gain_b;
+		found.u16Rgain = awb->current_gain_r;
+		found.u16Ggain = awb->current_gain_g;
+		found.u16Bgain = awb->current_gain_b;
+		awb_cb.set_gain(&found);
+		wb[0] = awb_gain.u16Rgain;
+		wb[1] = awb_gain.u16Ggain;
+		wb[2] = awb_gain.u16Bgain;
 	}
 }
 
