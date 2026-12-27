@@ -116,8 +116,8 @@ static void show_hw(struct seq_file *m)
 			   i, input_name(g->in.fmt), g->in_w, g->in.h, g->st.submits,
 			   g->st.kicks, g->st.starts, g->st.ends, g->st.bad_status,
 			   g->nr_on ? VPU_RATE_SLICE : VPU_RATE_NONE,
-			   p[0].phys, VPU_PKG_ROOM, p[1].phys, p[1].phys ? VPU_PKG_ROOM : 0, g->nr_idx[0],
-			   g->regs.in.num > 1 ? g->nr_idx[1] : -1);
+			   p[0].phys, VPU_PKG_ROOM, p[1].phys, p[1].phys ? VPU_PKG_ROOM : 0,
+			   g->nr_idx[0], g->regs.in.num > 1 ? g->nr_idx[1] : -1);
 	}
 }
 
@@ -161,6 +161,31 @@ static void show_crops(struct seq_file *m)
 	seq_puts(m, "\n");
 }
 
+/* In an auto channel these are the last picture's, from the video output */
+static void auto_mode(const struct vpu_chn *ch, struct vpu_chn_mode *d)
+{
+	d->w = ch->w;
+	d->h = ch->h;
+	d->compress = COMPRESS_MODE_NONE;
+	d->rate = ch->out.rate;
+	switch (ch->out.fmt) {
+	case VPU_FMT_420_TILE:
+		d->compress = COMPRESS_MODE_TILE_192;
+		fallthrough;
+	case VPU_FMT_420:
+		d->pixel_format = PIXEL_FORMAT_YUV_SEMIPLANAR_420;
+		break;
+	case VPU_FMT_420_MB:
+		d->pixel_format = PIXEL_FORMAT_YUV_420_BLOCK;
+		break;
+	case VPU_FMT_422_SLICE:
+		d->compress = COMPRESS_MODE_SLICE;
+		fallthrough;
+	default:
+		d->pixel_format = PIXEL_FORMAT_YUV_SEMIPLANAR_422;
+	}
+}
+
 static void show_chns(struct seq_file *m)
 {
 	struct vpu_grp *g;
@@ -175,16 +200,18 @@ static void show_chns(struct seq_file *m)
 	for_each_grp(g, i)
 		for (c = 0; c < VPU_CHNS; c++) {
 			const struct vpu_chn *ch = &g->chn[c];
-			const struct vpu_chn_mode *d = &ch->mode;
+			struct vpu_chn_mode d = ch->mode;
 
 			if (!ch->enabled)
 				continue;
+			if (d.mode == VPU_MODE_AUTO && ch->valid)
+				auto_mode(ch, &d);
 			seq_printf(m, "%8d%8d%8s%8s%8d%8d%8s%8s%8d%6d%6d%6s%6s%8s%8d%12s%10d%10d%10d\n",
-				   i, c, "Y", d->mode == VPU_MODE_USER ? "user" : "auto",
-				   d->w, d->h, format_name(d->pixel_format),
-				   compress_name(d->compress), d->rate, d->src_rate, d->dst_rate,
-				   c ? "-" : yes(d->bgm), c ? "-" : yes(d->cpy),
-				   c ? "-" : yes(d->mean), c ? 0 : d->mean_ratio,
+				   i, c, "Y", d.mode == VPU_MODE_USER ? "user" : "auto",
+				   d.w, d.h, format_name(d.pixel_format),
+				   compress_name(d.compress), d.rate, d.src_rate, d.dst_rate,
+				   c ? "" : yes(d.bgm), c ? "" : yes(d.cpy),
+				   c ? "" : yes(d.mean), c ? 0 : d.mean_ratio,
 				   fps(&ch->rate, s), ch->got, ch->put, ch->sub_err);
 		}
 	seq_puts(m, "\n");

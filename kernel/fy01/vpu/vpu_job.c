@@ -578,7 +578,7 @@ static int user_buffer(struct vpu_grp *g, u32 c)
 	/* A picture made of two halves is as large as they are together */
 	halves = g->regs.in.num > 1 && o->fmt != VPU_FMT_420_TILE;
 	f->width = halves ? o->w : ch->mode.w;
-	f->height = halves ? o->h : ch->mode.h;
+	f->height = halves ? ALIGN(ch->mode.h, 2) : ch->mode.h;
 	f->stride[0] = o->stride;
 	f->stride[1] = o->stride;
 	if (l.size > room) {
@@ -907,6 +907,10 @@ static bool start_ai_pass(struct vpu_grp *g)
 	ch->dirty = true;
 	if (!o.crop.en || vpu_set_output(&g->regs, 2, &o))
 		return false;
+	if (ch->level[0] == VPU_SCALER_AUTO)
+		vpu_set_filter(&g->regs, 2, 0, vpu_auto_filter(o.crop.w, o.w, 0));
+	if (ch->level[1] == VPU_SCALER_AUTO)
+		vpu_set_filter(&g->regs, 2, 1, vpu_auto_filter(o.crop.h, o.h, 1));
 	below = ALIGN(o.stride, 8) * ai->real_h;
 	vpu_set_output_addr(&g->regs, 2, &o, (u32 []){ ch->addr[0] + below,
 			    ch->addr[1] + below, ch->addr[2] + below });

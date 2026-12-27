@@ -159,12 +159,14 @@ static int get_tune(struct vpu_grp *g, enum vpu_tune t, u32 *val)
 
 static int set_effect(struct vpu_grp *g, const u32 *val)
 {
-	u32 i;
+	u32 v[4], i;
 
-	for (i = 0; i < 4; i++)
-		if (val[i] > 255)
+	for (i = 0; i < ARRAY_SIZE(v); i++) {
+		v[i] = val[i];
+		if (v[i] > 255)
 			return ERR_PARAM;
-	vpu_set_pic_effect(&g->regs, val);
+	}
+	vpu_set_pic_effect(&g->regs, v);
 	return 0;
 }
 
@@ -591,8 +593,10 @@ static int adv_config(struct vpu_grp *g, u32 cmd, u32 c, union vpu_arg *a)
 	case ADV_SET_FILTER:
 		return vpu_chn_set_filter(g, c, &a->filter);
 	case ADV_SET_LOGO_COLOR:
-		if (a->palette.idx >= VPU_RECTS || a->palette.half > 1)
+		if (a->palette.idx >= VPU_RECTS)
 			return ERR_PARAM;
+		if (a->palette.half > 1)
+			return LLD_ERR_PARAM;
 		break;
 	}
 
