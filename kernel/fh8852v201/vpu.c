@@ -13,6 +13,7 @@
 #include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
@@ -917,6 +918,30 @@ void fh_vpu_release(struct fh_media_file *file)
 		vpu->width = 0;
 		vpu->prepared = false;
 	}
+	mutex_unlock(&vpu->lock);
+}
+
+void fh_vpu_show(struct fh_vpu *vpu, struct seq_file *s)
+{
+	unsigned int c;
+
+	mutex_lock(&vpu->lock);
+	seq_printf(s, "input: %ux%u, %s, %u pictures\n", vpu->width,
+		   vpu->height, vpu->running ? "running" : "stopped",
+		   vpu->running ? READ_ONCE(vpu->ends) - vpu->begin : 0);
+	for (c = 0; c < VPU_CHANNELS; c++)
+		if (vpu->ch[c].num)
+			seq_printf(s, "channel %u: %ux%u, %u buffers, %u pictures\n",
+				   c, vpu->ch[c].width, vpu->ch[c].height,
+				   vpu->ch[c].num, vpu->ch[c].sequence);
+	for (c = 0; c < VPU_OSDS; c++)
+		if (vpu->osd[c].owner)
+			seq_printf(s, "overlay %u: %ux%u at %u,%u of %ux%u\n", c,
+				   vpu->osd[c].cfg.width,
+				   vpu->osd[c].cfg.height, vpu->osd[c].cfg.x,
+				   vpu->osd[c].cfg.y,
+				   vpu->osd[c].cfg.pic_width,
+				   vpu->osd[c].cfg.pic_height);
 	mutex_unlock(&vpu->lock);
 }
 

@@ -13,6 +13,7 @@
 
 #include "fh_media_uapi.h"
 
+struct seq_file;
 struct fh_arc;
 struct fh_audio;
 struct fh_bgm;
@@ -133,6 +134,11 @@ void fh_arc_on_ready(struct fh_arc *arc, void (*ready)(void *), void *data);
 
 int fh_audio_probe(struct fh_media *media, struct platform_device *pdev);
 void fh_audio_remove(struct fh_media *media);
+
+int fh_proc_probe(struct fh_media *media);
+void fh_proc_remove(struct fh_media *media);
+void fh_vpu_show(struct fh_vpu *vpu, struct seq_file *s);
+void fh_bgm_show(struct fh_bgm *bgm, struct seq_file *s);
 
 int fh_enc_probe(struct fh_media *media, struct platform_device *pdev);
 void fh_enc_remove(struct fh_media *media);

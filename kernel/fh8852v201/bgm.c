@@ -16,6 +16,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
@@ -686,6 +687,21 @@ void fh_bgm_release(struct fh_media_file *file)
 	mutex_lock(&bgm->lock);
 	if (bgm->owner == file)
 		bgm_stop(bgm);
+	mutex_unlock(&bgm->lock);
+}
+
+void fh_bgm_show(struct fh_bgm *bgm, struct seq_file *s)
+{
+	mutex_lock(&bgm->lock);
+	if (!bgm->owner)
+		seq_puts(s, "stopped\n");
+	else if (bgm->dead)
+		seq_puts(s, "stuck\n");
+	else
+		seq_printf(s, "%ux%u, %u pictures, %u foreground, %u changed, %u backgrounds\n",
+			   bgm->width, bgm->height, bgm->state.pictures,
+			   bgm->state.foreground, bgm->state.changed,
+			   bgm->state.background);
 	mutex_unlock(&bgm->lock);
 }
 
