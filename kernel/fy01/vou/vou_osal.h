@@ -87,7 +87,7 @@ uint64_t get_timestamp(void);
 #define ARRAY_SIZE(v) (sizeof(v)/sizeof((v)[0]))
 
 #define msleep(a) usleep(a*1000)
-#define get_random_int random
+#define get_random_u32 random
 
 #define INT_VOU_DHD_NUM 109
 #define INT_VOU_DSD_NUM 110
@@ -177,7 +177,7 @@ int spin_unlock_bh(spinlock_t *lock);
 #define ARRAY_SIZE(v) (sizeof(v)/sizeof((v)[0]))
 
 #define msleep
-uint32_t get_random_int();
+uint32_t get_random_u32(void);
 
 #include "mmap.h"
 

@@ -4,9 +4,7 @@
 
 uint64_t get_timestamp(void)
 {
-	struct timespec ts;
-	ktime_get_ts(&ts);
-	return 1000000000ULL * ts.tv_sec + ts.tv_nsec;
+	return ktime_get_ns();
 }
 
 #elif defined(X86_PC)
@@ -183,7 +181,7 @@ void writeb(uint8_t value, void *addr)
 	*(uint8_t*)addr = value;
 }
 
-uint32_t get_random_int()
+uint32_t get_random_u32(void)
 {
 	typedef union {
 		uint32_t dword;

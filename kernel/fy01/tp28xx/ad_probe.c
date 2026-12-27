@@ -97,7 +97,7 @@ static int mc_ad_dev_init(void)
 		return rtn;
 	}
 
-	cls = class_create(THIS_MODULE, AD_CLASS_NAME);
+	cls = class_create(AD_CLASS_NAME);
 	if (IS_ERR(cls)) {
 		pr_err("fail to create %s !\n", AD_CLASS_NAME);
 		return -EBUSY;
@@ -156,16 +156,12 @@ init_exit:
 }
 
 
-static int molchip_ad_remove(struct platform_device *pdev)
+static void molchip_ad_remove(struct platform_device *pdev)
 {
-	int rtn = 0;
 	struct mc_ad_ctl *tp_ctl = platform_get_drvdata(pdev);
 
 	devm_kfree(&pdev->dev, tp_ctl);
 	mc_ad_dev_deinit();
-
-	return rtn;
-
 }
 
 

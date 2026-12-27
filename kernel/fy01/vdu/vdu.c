@@ -29,7 +29,7 @@
 #include <linux/cdev.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
-#include <linux/version.h>
+#include <linux/vmalloc.h>
 #include <linux/kfifo.h>
 #include <linux/kthread.h>
 #include <linux/of_address.h>
@@ -163,18 +163,12 @@ static wait_queue_head_t s_interrupt_wait_q;
 #endif
 
 static spinlock_t s_vpu_lock = __SPIN_LOCK_UNLOCKED(s_vpu_lock);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-static DECLARE_MUTEX(s_vpu_sem);
-#else
-static DEFINE_SEMAPHORE(s_vpu_sem);
-#endif
+static DEFINE_SEMAPHORE(s_vpu_sem, 1);
 static struct list_head s_vbp_head = LIST_HEAD_INIT(s_vbp_head);
 static struct list_head s_inst_list_head = LIST_HEAD_INIT(s_inst_list_head);
 
 static vpu_bit_firmware_info_t s_bit_firmware_info[MAX_NUM_VPU_CORE];
 
-#ifdef CONFIG_PM
-/* implement to power management functions */
 #define BIT_BASE			0x0000
 #define BIT_CODE_RUN				(BIT_BASE + 0x000)
 #define BIT_CODE_DOWN			   (BIT_BASE + 0x004)
@@ -267,6 +261,7 @@ enum {
 /* Product register */
 #define VPU_PRODUCT_CODE_REGISTER       (BIT_BASE + 0x1044)
 
+#ifdef CONFIG_PM
 static u32	s_vpu_reg_store[MAX_NUM_VPU_CORE][64];
 #endif
 
@@ -1141,7 +1136,7 @@ static int vpu_map_to_register(struct file *fp, struct vm_area_struct *vm)
 {
 	unsigned long pfn;
 
-	vm->vm_flags |= VM_IO | VM_RESERVED;
+	vm_flags_set(vm, VM_IO | VM_RESERVED);
 	vm->vm_page_prot = pgprot_noncached(vm->vm_page_prot);
 	pfn = s_vpu_register.phys_addr >> PAGE_SHIFT;
 
@@ -1150,7 +1145,7 @@ static int vpu_map_to_register(struct file *fp, struct vm_area_struct *vm)
 
 static int vpu_map_to_physical_memory(struct file *fp, struct vm_area_struct *vm)
 {
-	vm->vm_flags |= VM_IO | VM_RESERVED;
+	vm_flags_set(vm, VM_IO | VM_RESERVED);
 	vm->vm_page_prot = pgprot_noncached(vm->vm_page_prot);
 
 	return remap_pfn_range(vm, vm->vm_start, vm->vm_pgoff, vm->vm_end-vm->vm_start, vm->vm_page_prot) ? -EAGAIN : 0;
@@ -1165,7 +1160,7 @@ static int vpu_map_to_instance_pool_memory(struct file *fp, struct vm_area_struc
 	char *vmalloc_area_ptr = (char *)s_instance_pool.base;  
 	unsigned long pfn;  
 
-	vm->vm_flags |= VM_RESERVED;
+	vm_flags_set(vm, VM_RESERVED);
 
 	/* loop over all pages, map it page individually */  
 	while (length > 0) 
@@ -1182,7 +1177,7 @@ static int vpu_map_to_instance_pool_memory(struct file *fp, struct vm_area_struc
 
 	return 0;
 #else
-	vm->vm_flags |= VM_RESERVED;
+	vm_flags_set(vm, VM_RESERVED);
 	return remap_pfn_range(vm, vm->vm_start, vm->vm_pgoff, vm->vm_end-vm->vm_start, vm->vm_page_prot) ? -EAGAIN : 0;
 #endif
 }
@@ -1238,12 +1233,12 @@ static int vpu_probe(struct platform_device *pdev)
 		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (res) {/* if platform driver is implemented */
 		s_vpu_register.phys_addr = res->start;
-		s_vpu_register.virt_addr = (unsigned long)ioremap_nocache(res->start, res->end - res->start);
+		s_vpu_register.virt_addr = (unsigned long)ioremap(res->start, res->end - res->start);
 		s_vpu_register.size = res->end - res->start;
 		DPRINTK("[VPUDRV] : vpu base address get from platform driver physical base addr==0x%lx, virtual base=0x%lx\n", s_vpu_register.phys_addr , s_vpu_register.virt_addr);
 	} else {
 		s_vpu_register.phys_addr = VPU_REG_BASE_ADDR;
-		s_vpu_register.virt_addr = (unsigned long)ioremap_nocache(s_vpu_register.phys_addr, VPU_REG_SIZE);
+		s_vpu_register.virt_addr = (unsigned long)ioremap(s_vpu_register.phys_addr, VPU_REG_SIZE);
 		s_vpu_register.size = VPU_REG_SIZE;
 		DPRINTK("[VPUDRV] : vpu base address get from defined value physical base addr==0x%lx, virtual base=0x%lx\n", s_vpu_register.phys_addr, s_vpu_register.virt_addr);
 
@@ -1266,7 +1261,7 @@ static int vpu_probe(struct platform_device *pdev)
 		goto ERROR_PROVE_DEVICE;
 	}
 
-	cls = class_create(THIS_MODULE, VDU_CLASS_NAME);
+	cls = class_create(VDU_CLASS_NAME);
 	if (IS_ERR(cls)) {
         dev_err(dev, "unable to create %s\n", VDU_CLASS_NAME);
 		return -EBUSY;
@@ -1298,13 +1293,10 @@ static int vpu_probe(struct platform_device *pdev)
 	//struct platform_device *pdevt = of_find_device_by_node(np);
 		
 
-	if (pdev)
-		res = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
-	if (res) {/* if platform driver is implemented */
-		s_vpu_irq = platform_get_irq(pdev, 0);//res->start;//platform_get_irq(pdevt, 0);//
-		dev_info(dev, "irq number get from platform driver irq=0x%x\n", s_vpu_irq);
-	} else {
-		dev_info(dev, "irq number get from defined value irq=0x%x\n", s_vpu_irq);
+	s_vpu_irq = platform_get_irq(pdev, 0);
+	if (s_vpu_irq < 0) {
+		err = s_vpu_irq;
+		goto ERROR_PROVE_DEVICE;
 	}
 #else
 	dev_info(dev, "irq number get from defined value irq=0x%x\n", s_vpu_irq);
@@ -1321,7 +1313,7 @@ static int vpu_probe(struct platform_device *pdev)
 #ifdef VPU_SUPPORT_RESERVED_VIDEO_MEMORY
 	s_video_memory.size = VPU_INIT_VIDEO_MEMORY_SIZE_IN_BYTE;
 	s_video_memory.phys_addr = VPU_DRAM_PHYSICAL_BASE;
-	s_video_memory.base = (unsigned long)ioremap_nocache(s_video_memory.phys_addr, PAGE_ALIGN(s_video_memory.size));
+	s_video_memory.base = (unsigned long)ioremap(s_video_memory.phys_addr, PAGE_ALIGN(s_video_memory.size));
 	if (!s_video_memory.base) {
 		dev_err(dev, "fail to remap video memory physical phys_addr==0x%lx, base==0x%lx, size=%d\n", s_video_memory.phys_addr, s_video_memory.base, (int)s_video_memory.size);
 		goto ERROR_PROVE_DEVICE;
@@ -1349,7 +1341,7 @@ ERROR_PROVE_DEVICE:
 	return err;
 }
 
-static int vpu_remove(struct platform_device *pdev)
+static void vpu_remove(struct platform_device *pdev)
 {
 	dev_info(&pdev->dev, "vpu_remove\n");
 #ifdef VPU_SUPPORT_PLATFORM_DRIVER_REGISTER
@@ -1376,6 +1368,8 @@ static int vpu_remove(struct platform_device *pdev)
 	}
 #endif
 
+	device_destroy(cls, s_vpu_major);
+	class_destroy(cls);
 	if (s_vpu_major > 0) {
 		cdev_del(&s_vpu_cdev);
 		unregister_chrdev_region(s_vpu_major, 1);
@@ -1393,8 +1387,6 @@ static int vpu_remove(struct platform_device *pdev)
 	vpu_clk_put(s_vpu_clk);
 
 #endif /*VPU_SUPPORT_PLATFORM_DRIVER_REGISTER*/
-
-	return 0;
 }
 
 #ifdef CONFIG_PM

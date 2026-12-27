@@ -194,6 +194,31 @@ high-temperature variants). With the spliced file, the crushed shadows, blown
 highlights and green cast the OS05A tuning gave went away on the owner's
 cameras, by day and with night mode forced. There is no night file yet.
 
+## Kernel modules for Molchip FY01 (`kernel/fy01`)
+
+The low-level media drivers of the MC6630 and MC6830, from the MC6630 SDK
+V1.3.0. The first commit is Molchip's source byte for byte; the next ports it
+to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
+
+| Module | Hardware | Tried on 7.3.11 |
+|---|---|---|
+| `mc-vou` | HDMI/VGA and CVBS output | shows 16 video blocks, scaling and the SD output correctly |
+| `mc-vppu` | picture scaler | probes, loads and unloads |
+| `mc-jpeg` | JPEG codec | probes, loads and unloads |
+| `mc-vdu` | Wave5 video decoder | probes, loads and unloads |
+| `mc-viu` | video input | probes, loads and unloads |
+| `tp28xx-ad` | TP28xx analogue front end | loads and unloads |
+
+All of this was in qemu-bench's `fy01` machine only, not on hardware.
+
+These are the drivers below Molchip's MPP. The modules above them (`fybase`,
+`sys`, `mmz`, `media_process`, the `veu` encoder and others) came without source,
+so the SDK's `libmpi` cannot run on these yet.
+
+```sh
+make -C <linux 7.3 build> M=$PWD/kernel/fy01 ARCH=arm CROSS_COMPILE=arm-linux- modules
+```
+
 ## Building
 
 Each sensor directory has a self-contained `Makefile`; pass the toolchain:

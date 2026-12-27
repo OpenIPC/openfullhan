@@ -34,7 +34,7 @@ void _wait_vsync(int cnt)
 {
 	count_down = cnt;
 	while ( count_down > 0 ) ;
-	msleep(get_random_int()%100);
+	msleep(get_random_u32()%100);
 }
 
 image_buffer_t buffer[19] = {{
@@ -376,7 +376,7 @@ void _fit_layer_display_image(struct platform_device *pdev, vou_dev_idx_e devId,
 {
 	vou_error_type_e ret;
 again:
-	switch ( get_random_int() % 3 ) {
+	switch ( get_random_u32() % 3 ) {
 		case 0: // full buffer size
 			buffer->width = width;
 			buffer->pitch = ALIGN_TO(buffer->width, 8);
@@ -388,26 +388,26 @@ again:
 			buffer->pitch = ALIGN_TO(width, 8);
 			buffer->height = height;
 
-			buffer->roi.w = get_random_int() % width;
+			buffer->roi.w = get_random_u32() % width;
 			if ( buffer->roi.w * 4 < width )
 				buffer->roi.w = (width + 3) / 4;
 			buffer->roi.w = ALIGN_TO(buffer->roi.w, 2);
 
-			buffer->roi.h = get_random_int() % height;
+			buffer->roi.h = get_random_u32() % height;
 			if ( buffer->roi.h * 4 < height )
 				buffer->roi.h = (height + 3) / 4;
 			buffer->roi.h = ALIGN_TO(buffer->roi.h, 2);
 
 			break;
 		case 2: // random buffer size
-			buffer->width = get_random_int() % width;
+			buffer->width = get_random_u32() % width;
 			if ( buffer->width * 4 < width )
 				buffer->width = (width + 3) / 4;
 			buffer->width = ALIGN_TO(buffer->width, 2);
 
 			buffer->pitch = ALIGN_TO(buffer->width, 8);
 
-			buffer->height = get_random_int() % height;
+			buffer->height = get_random_u32() % height;
 			if ( buffer->height * 4 < height )
 				buffer->height = (height + 3) / 4;
 			buffer->height = ALIGN_TO(buffer->height, 2);
@@ -418,7 +418,7 @@ again:
 			break;
 	}
 
-	switch ( get_random_int() % 4 ) {
+	switch ( get_random_u32() % 4 ) {
 		case 0:
 			buffer->format = PIXEL_FORMAT_YUV_422SP;
 			break;
@@ -435,7 +435,7 @@ again:
 			break;
 	}
 
-	buffer->uuid = get_random_int();
+	buffer->uuid = get_random_u32();
 
 	display_buffer.devId = devId;
 	display_buffer.layerId = layerId;
@@ -705,8 +705,8 @@ void test_size(struct platform_device *pdev, uint16_t width, uint16_t height, ui
 			ASSERT(0 == (ret = vou_cmd(pdev, VOU_CMD_SET_VIDEO_LAYER_INFO, &v0blkx_off)));
 		}
 
-		w = ALIGN_DOWN_TO(16 + get_random_int() % ( width * 3 / 4 ), 2);
-		h = ALIGN_DOWN_TO(16 + get_random_int() % ( height * 3 / 4 ), 2);
+		w = ALIGN_DOWN_TO(16 + get_random_u32() % ( width * 3 / 4 ), 2);
+		h = ALIGN_DOWN_TO(16 + get_random_u32() % ( height * 3 / 4 ), 2);
 		switch ( i % 4 ) {
 			case 0:
 				idx = VOU_LAYER_V0B00;
@@ -746,8 +746,8 @@ void test_size(struct platform_device *pdev, uint16_t width, uint16_t height, ui
 			int idxs = j % 16;
 			if ( sent[idxs] )
 				continue;
-			v0blkx_on.window.x = ALIGN_DOWN_TO(get_random_int() % ( width * 3 / 4 ), 2);
-			v0blkx_on.window.y = ALIGN_DOWN_TO(get_random_int() % ( height * 3 / 4 ), 2);
+			v0blkx_on.window.x = ALIGN_DOWN_TO(get_random_u32() % ( width * 3 / 4 ), 2);
+			v0blkx_on.window.y = ALIGN_DOWN_TO(get_random_u32() % ( height * 3 / 4 ), 2);
 			v0blkx_on.window.w = ALIGN_DOWN_TO(width / 4, 2);
 			v0blkx_on.window.h = ALIGN_DOWN_TO(height / 4, 2);
 			v0blkx_on.layerId = idxs;

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0
+# The media drivers of Molchip FY01 (MC6630, MC6830)
+obj-m += jpeg/ tp28xx/ vdu/ viu/ vou/ vppu/

@@ -12,6 +12,7 @@
  * General Public License for more details.
  */
 
+#include <linux/dma-mapping.h>
 #include "vppu_common.h"
 #include "vppu_drv.h"
 #include "vdma_drv.h"
@@ -30,15 +31,6 @@ uint32_t readreg(uint32_t addr)
 void writereg(uint32_t addr, uint32_t val)
 {
 	writel(val, ((volatile void *)addr));
-}
-
-static void vppu_get_timestamp(struct timeval *tv)
-{
-	struct timespec ts;
-
-	ktime_get_ts(&ts);
-	tv->tv_sec = ts.tv_sec;
-	tv->tv_usec = ts.tv_nsec / 1000;
 }
 
 /**************** vppu ioctl interface func ****************/
@@ -1372,7 +1364,6 @@ static void vppu_start_ctrl(void *param)
 	int8_t job_index = -1;
 	int8_t i = 0;
 	uint8_t proc_num = 0;
-	struct timeval timestamp;
 	vppu_startproc_t *startproc = NULL;
 	vppu_context_t *handle = vppu_get_context();
 
@@ -1403,9 +1394,7 @@ static void vppu_start_ctrl(void *param)
 	} else {
 		handle->jobset[job_index].job_priority = PRIORITY_LOW;
 	}
-	vppu_get_timestamp(&timestamp);
-	d_printk(DBG_INF_DEBUG2, "vppu_start_ctrl: tv_sec %lld, tv_usec %lld\n", (uint64_t)(timestamp.tv_sec), (uint64_t)(timestamp.tv_usec));
-	handle->jobset[job_index].timestamp = (uint64_t)(timestamp.tv_sec) * 1000000 + (uint64_t)(timestamp.tv_usec);
+	handle->jobset[job_index].timestamp = ktime_to_us(ktime_get());
 	d_printk(DBG_INF_DEBUG2, "========vppu_start_ctrl: timestamp %lld\n", handle->jobset[job_index].timestamp);
 
 	proc_num = handle->jobset[job_index].proc_num;
@@ -2951,7 +2940,6 @@ static int vppu_create_thread(void)
 	int rtn = VPPU_SUCCESS;
 	char thread_name[20];
 	vppu_context_t *handle = vppu_get_context();
-	struct sched_param param;
 
 	if (handle == NULL) {
 		printk("vppu_create_thread fail: handle %p !\n", handle);
@@ -2968,8 +2956,7 @@ static int vppu_create_thread(void)
 		goto exit;
 	}
 
-	param.sched_priority = 75;
-	sched_setscheduler(handle->vppu_thread, SCHED_RR, &param);
+	sched_set_fifo(handle->vppu_thread);
 
 exit:
 	return rtn;

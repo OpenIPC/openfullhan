@@ -55,10 +55,9 @@ static ssize_t procfs_viu_write(struct file *file, const char __user *buf, size_
 	return 1;
 }
 
-static const struct file_operations viu_procfs_operations = {
-	.owner = THIS_MODULE,
-	.read =  procfs_viu_read,//cat
-	.write = procfs_viu_write,//echo
+static const struct proc_ops viu_procfs_operations = {
+	.proc_read = procfs_viu_read,
+	.proc_write = procfs_viu_write,
 };
 
 static int mc_viu_dev_init(struct platform_device *pdev)
@@ -84,7 +83,7 @@ static int mc_viu_dev_init(struct platform_device *pdev)
     //            return ret;
      //   }
 
-	cls = class_create(THIS_MODULE, VIU_CLASS_NAME);
+	cls = class_create(VIU_CLASS_NAME);
 	if (IS_ERR(cls)) {
                 pr_err("unable to create %s\n", VIU_CLASS_NAME);
 		return -EBUSY;
@@ -144,25 +143,27 @@ static int mc_viu_probe(struct platform_device *pdev)
 	dev_info(dev, "reg base 0x%x\n", viu_info->dts_info.viu_base);
 	viu_info->dts_info.viu_lite_base = viu_info->dts_info.viu_base+0x10000;
 
-	viu_info->dts_info.vioaph_base =  (uint32_t)devm_ioremap_nocache(dev, 0x34000000, 0x200);
-	viu_info->dts_info.viuclksel_base =  (uint32_t)devm_ioremap_nocache(dev, 0x28100000, 0x1000);
-	viu_info->dts_info.gpio0_base = (uint32_t)devm_ioremap_nocache(dev, 0x1b000000, 0x1000);
-	viu_info->dts_info.cen_glb_apb_base = (uint32_t)devm_ioremap_nocache(dev, 0x28000000, 0x10000);
-	viu_info->dts_info.top_pin_base = (uint32_t)devm_ioremap_nocache(dev, 0x28200000, 0x10000);
-	viu_info->dts_info.vio_pin_base = (uint32_t)devm_ioremap_nocache(dev, 0x34400000, 0x10000);
-	viu_info->dts_info.vpu_pin_base = (uint32_t)devm_ioremap_nocache(dev, 0x30100000, 0x10000);
-	viu_info->dts_info.viu_qos_base = (uint32_t)devm_ioremap_nocache(dev, 0x28000000, 0x100);
+	viu_info->dts_info.vioaph_base =  (uint32_t)devm_ioremap(dev, 0x34000000, 0x200);
+	viu_info->dts_info.viuclksel_base =  (uint32_t)devm_ioremap(dev, 0x28100000, 0x1000);
+	viu_info->dts_info.gpio0_base = (uint32_t)devm_ioremap(dev, 0x1b000000, 0x1000);
+	viu_info->dts_info.cen_glb_apb_base = (uint32_t)devm_ioremap(dev, 0x28000000, 0x10000);
+	viu_info->dts_info.top_pin_base = (uint32_t)devm_ioremap(dev, 0x28200000, 0x10000);
+	viu_info->dts_info.vio_pin_base = (uint32_t)devm_ioremap(dev, 0x34400000, 0x10000);
+	viu_info->dts_info.vpu_pin_base = (uint32_t)devm_ioremap(dev, 0x30100000, 0x10000);
+	viu_info->dts_info.viu_qos_base = (uint32_t)devm_ioremap(dev, 0x28000000, 0x100);
 	platform_set_drvdata(pdev, viu_info);
 
 	mutex_init(&viu_info->viu_mgr->viu_mgr_lock);
+	/* before the interrupts, whose handlers use both */
+	set_viu_mgr(viu_info->viu_mgr);
+	viu_init_tasklet();
+	INIT_WORK(&viu_info->viu_mgr->overflow_recovery_work,
+		  viu_overflow_recovery_work);
 
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
-	if (!res) {
-		dev_err(dev, "get IRQ resource failed.\n");
-		ret = -ENXIO;
+	ret = platform_get_irq(pdev, 0);
+	if (ret < 0)
 		goto exit;
-	}
-	viu_info->dts_info.irq_viu_master = platform_get_irq(pdev, 0);
+	viu_info->dts_info.irq_viu_master = ret;
 	ret = devm_request_irq(dev, viu_info->dts_info.irq_viu_master , viu_irq_handler, 0,
 			pdev->name, viu_info);
 	if (ret) {
@@ -172,13 +173,10 @@ static int mc_viu_probe(struct platform_device *pdev)
 	}
 	dev_info(dev, "master irq 0x%x\n",viu_info->dts_info.irq_viu_master);
 
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 1);
-	if (!res) {
-		dev_err(dev, "get IRQ resource failed.\n");
-		ret = -ENXIO;
+	ret = platform_get_irq(pdev, 1);
+	if (ret < 0)
 		goto exit;
-	}
-	viu_info->dts_info.irq_viu_slave = platform_get_irq(pdev, 1);
+	viu_info->dts_info.irq_viu_slave = ret;
 	ret = devm_request_irq(dev, viu_info->dts_info.irq_viu_slave , viu_irq_lite_handler, 0,
 			pdev->name, viu_info);
 	if (ret) {
@@ -195,8 +193,6 @@ static int mc_viu_probe(struct platform_device *pdev)
 	}
 
 	viu_info->viu_mgr->viu_sys_info = viu_info->dts_info;
-	set_viu_mgr(viu_info->viu_mgr);
-	viu_init_tasklet();
     /* create debugfs for LLD driver test */
 	viu_info->viu_proc_dir = proc_create(VIU_PROC_NAME, 0777, viu_info->viu_proc_dir, &viu_procfs_operations);
 	if(viu_info->viu_proc_dir == NULL){
@@ -205,14 +201,13 @@ static int mc_viu_probe(struct platform_device *pdev)
 	return 0;
 
 exit:
-	mc_viu_dev_deinit(pdev);
 	viu_rm_tasklet();
 	mutex_destroy(&viu_info->viu_mgr->viu_mgr_lock);
 
 	return ret;
 }
 
-static int mc_viu_remove(struct platform_device *pdev)
+static void mc_viu_remove(struct platform_device *pdev)
 {
 	struct mc_viu_info *viu = platform_get_drvdata(pdev);
 
@@ -226,7 +221,6 @@ static int mc_viu_remove(struct platform_device *pdev)
 		remove_proc_entry(VIU_PROC_NAME, NULL);
 	devm_kfree(&pdev->dev, viu->viu_mgr);
 	devm_kfree(&pdev->dev, viu);
-	return 0;
 }
 
 static const struct of_device_id mc_viu_match[] = {

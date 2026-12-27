@@ -47,8 +47,8 @@ static struct viu_i2c_mgr* viu_i2c_client_init_tp(int ad_id)
 			d_inf(D_INF_ERR,"viu_i2c_adapter failxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
 			return NULL;
 		}
-		viu_mgr->viu_i2c_client = i2c_new_device(viu_mgr->viu_i2c_adapter, viu_mgr->viu_i2c_info);
-		if(!viu_mgr->viu_i2c_client){
+		viu_mgr->viu_i2c_client = i2c_new_client_device(viu_mgr->viu_i2c_adapter, viu_mgr->viu_i2c_info);
+		if (IS_ERR(viu_mgr->viu_i2c_client)) {
 			d_inf(D_INF_ERR,"viu_i2c_client failxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
 			i2c_put_adapter(viu_mgr->viu_i2c_adapter);
 			return NULL;

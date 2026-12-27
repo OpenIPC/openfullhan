@@ -24,15 +24,6 @@
 int viu_irq_dbg_en=0;
 struct viu_dev_mgr *g_viu_mgr=NULL;
 
-void viu_get_timestamp(struct timeval *tv)
-{
-	struct timespec ts;
-
-	ktime_get_ts(&ts);
-	tv->tv_sec = ts.tv_sec;
-	tv->tv_usec = ts.tv_nsec / 1000;
-}
-
 void set_viu_mgr(struct viu_dev_mgr *viu_mgr)
 {
 	g_viu_mgr = viu_mgr;
@@ -1771,7 +1762,6 @@ int viu_init_dev_cfg(void)
 	viu_init_buf_mgr(viu_mgr);
 	viu_init_disirq_work(viu_mgr);
 	viu_init_dig_work(viu_mgr);
-	INIT_WORK(&viu_mgr->overflow_recovery_work, viu_overflow_recovery_work);
 	viu_mgr->overflow_cnt = 0;
 	viu_mgr->overflow_work_status = VIU_WORK_STATUS_IDLE;
 	//init master and slave viu_cfg_info
@@ -2104,7 +2094,7 @@ static enum hrtimer_restart hrtimer_fakeirq_buf_handle(struct hrtimer *timer)
 		spin_unlock_irqrestore(&disirq_tasklet->lock, irq_flags);
 
 		tasklet_hi_schedule(&disirq_tasklet->tasklet);
-		hrtimer_forward(timer,timer->base->get_time(),ktime_set(chn_info->timework_delay_time / 1000,(chn_info->timework_delay_time % 1000) * 1000000));
+		hrtimer_forward_now(timer, ktime_set(chn_info->timework_delay_time / 1000,(chn_info->timework_delay_time % 1000) * 1000000));
 		return HRTIMER_RESTART;
 	}
 
@@ -2131,8 +2121,8 @@ int viu_start_disirq_work(struct viu_dev_mgr * viu_mgr,viu_cfg_info * cfg_info,u
 				viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].ht_timer_inited = 1;
 				viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].opt = opt;
 				viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].chn_id = i;
-				hrtimer_init(&viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].hr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-			    viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].hr_timer.function = hrtimer_fakeirq_buf_handle;
+				hrtimer_setup(&viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].hr_timer,
+					      hrtimer_fakeirq_buf_handle, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 			}
 		    hrtimer_start(&viu_mgr->viu_disirq_work.viu_hr_timer[opt][i].hr_timer,
 							ktime_set(ch_info->timework_delay_time / 1000,
@@ -2369,8 +2359,7 @@ int viu_dev_stream_on(viu_lld_stream_info * stream_info)
 	int i=0;
 	int ret=0;
 	char stop_irq_mode = stream_info->dis_irq_mode_en;
-	struct timeval t_start;
-	struct timeval t_end;
+	ktime_t t_start;
 
 	d_inf(D_INF_INFO,"viu_dev_stream_on:dis_irqmode:%d,master:0x%x,slave:0x%x.portstream:%d-%d.runingchn:0x%x-0x%x\n",
 		stop_irq_mode,stream_info->master_chnopt_bitmap,stream_info->slave_chnopt_bitmap,
@@ -2400,7 +2389,7 @@ int viu_dev_stream_on(viu_lld_stream_info * stream_info)
 			viu_mgr->ad_on[VIU_LLD_PORT1] = VIU_LLD_TRUE;
 		}
 	}
-	viu_get_timestamp(&t_start);
+	t_start = ktime_get();
 	if(viu_mgr->portstreamon[0] == VIU_LLD_FALSE && viu_mgr->portstreamon[1] == VIU_LLD_FALSE ){
 		d_inf(D_INF_INFO,"viu_dev_stream_on:init irq.\n");
 		//open irq
@@ -2464,8 +2453,7 @@ int viu_dev_stream_on(viu_lld_stream_info * stream_info)
 		viu_mgr->portstreamon[1] = VIU_LLD_TRUE;
 		viu_mgr->port_on_ctl[1] = 0;
 	}
-	viu_get_timestamp(&t_end);
-	d_inf(D_INF_INFO,"viu_dev_stream_on cost:%ldus\n",((t_end.tv_sec-t_start.tv_sec)*1000000+(t_end.tv_usec-t_start.tv_usec)));
+	d_inf(D_INF_INFO,"viu_dev_stream_on cost:%lldus\n",ktime_us_delta(ktime_get(), t_start));
 	return 0;
 }
 
@@ -2477,9 +2465,8 @@ int viu_dev_stream_off(viu_lld_stream_info * stream_info)
 	struct viu_dev_mgr *viu_mgr = get_viu_dev_mgr();
 	char stop_irq_mode = stream_info->dis_irq_mode_en;
 	int waitcnt=10;
-	struct timeval t_start;
-	struct timeval t_end;
-	viu_get_timestamp(&t_start);
+	ktime_t t_start;
+	t_start = ktime_get();
 	d_inf(D_INF_INFO,"viu_dev_stream_off:dis_irqmode:%d,master:0x%x,slave:0x%x.portstream:%d-%d,runingchn:0x%x-0x%x\n",
 			stop_irq_mode,stream_info->master_chnopt_bitmap,stream_info->slave_chnopt_bitmap,
 			viu_mgr->portstreamon[0],viu_mgr->portstreamon[1],master_cfg_info->ch_enable,slave_cfg_info->ch_enable);
@@ -2549,8 +2536,7 @@ int viu_dev_stream_off(viu_lld_stream_info * stream_info)
 		mdelay(1);
 		viu_soft_release_reset();
 	}
-	viu_get_timestamp(&t_end);
-	d_inf(D_INF_INFO,"viu_dev_stream_off cost:%ldus\n",((t_end.tv_sec-t_start.tv_sec)*1000000+(t_end.tv_usec-t_start.tv_usec)));
+	d_inf(D_INF_INFO,"viu_dev_stream_off cost:%lldus\n",ktime_us_delta(ktime_get(), t_start));
 	return 0;
 }
 

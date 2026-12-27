@@ -1,4 +1,0 @@
-config	VIDEO_MOLCHIP_VIU
-	tristate "MOLCHIP VIU support"
-	help
-	   This module makes the MOLCHIP VIU Controller available.

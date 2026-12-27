@@ -121,7 +121,7 @@ static int mcjpeg_init(void)
 		return rtn;
 	}
 
-	cls = class_create(THIS_MODULE, JPEG_CLASS_NAME);
+	cls = class_create(JPEG_CLASS_NAME);
 	if (IS_ERR(cls)) {
 		pr_err("fail to create %s !\n", JPEG_CLASS_NAME);
 		return -EBUSY;
@@ -192,13 +192,10 @@ static int mc_jpeg_probe(struct platform_device *pdev)
 	jpeg_handle->jpeg_cfg_base = (uint32_t)jpeg->reg.jpeg_cfg_base;
 	jpeg_handle->vdu_jpeg_clk = jpeg->reg.vdu_jpeg_clk;
 
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
-	if (!res) {
-		dev_err(dev, "fail to get IRQ resource !\n");
-		rtn = -ENXIO;
+	rtn = platform_get_irq(pdev, 0);
+	if (rtn < 0)
 		goto handle_exit;
-	}
-	jpeg->reg.jpeg_irq = platform_get_irq(pdev, 0);
+	jpeg->reg.jpeg_irq = rtn;
 	rtn = devm_request_irq(dev, jpeg->reg.jpeg_irq, JPEG_Irq_Handler, 0, pdev->name, jpeg);
 	if (rtn) {
 		dev_err(dev, "fail to request irq !\n");
@@ -242,9 +239,8 @@ static const struct of_device_id mc_jpeg_match[] = {
 
 MODULE_DEVICE_TABLE(of, mc_jpeg_match);
 
-static int mc_jpeg_remove(struct platform_device *pdev)
+static void mc_jpeg_remove(struct platform_device *pdev)
 {
-	int rtn = 0;
 	struct mc_jpeg *jpeg = platform_get_drvdata(pdev);
 	jpeg_context_t *jpeg_handle = JPEG_Get_Context();
 
@@ -252,8 +248,6 @@ static int mc_jpeg_remove(struct platform_device *pdev)
 	mutex_destroy(&jpeg_handle->jpeg_mutex);
 	JPEG_Destroy_Handle();
 	devm_kfree(&pdev->dev, jpeg);
-
-	return rtn;
 }
 
 static struct platform_driver mc_jpeg_driver = {

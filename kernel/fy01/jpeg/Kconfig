@@ -1,4 +1,0 @@
-config VIDEO_MOLCHIP_JPEG
-	tristate "MOLCHIP JPEG support"
-	help
-		This module makes the MOLCHIP JPEG Controller available.

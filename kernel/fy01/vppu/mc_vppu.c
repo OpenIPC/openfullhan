@@ -12,6 +12,7 @@
  * General Public License for more details.
  */
 
+#include <linux/dma-mapping.h>
 #include "vppu_common.h"
 
 #define VPPU_NAME			"molchip_vppu"
@@ -152,7 +153,7 @@ static int mcvppu_init(void)
 		return rtn;
 	}
 
-	cls = class_create(THIS_MODULE, VPPU_CLASS_NAME);
+	cls = class_create(VPPU_CLASS_NAME);
 	if (IS_ERR(cls)) {
 		pr_err("fail to create %s !\n", VPPU_CLASS_NAME);
 		return -EBUSY;
@@ -258,37 +259,28 @@ static int mc_vppu_probe(struct platform_device *pdev)
 	vppu_handle->vpu_axi_vdma = vppu->reg.vpu_axi_vdma;
 	vppu_handle->dev = dev;
 
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
-	if (!res) {
-		dev_err(dev, "fail to get IRQ0 resource !\n");
-		rtn = -ENXIO;
+	rtn = platform_get_irq(pdev, 0);
+	if (rtn < 0)
 		goto handle_exit;
-	}
-	vppu->reg.vppu_ch0_irq = platform_get_irq(pdev, 0);
+	vppu->reg.vppu_ch0_irq = rtn;
 	rtn = devm_request_irq(dev, vppu->reg.vppu_ch0_irq, vppu_ch0_irq_handler, 0, pdev->name, vppu);
 	if (rtn) {
 		dev_err(dev, "fail to request vppu ch0 irq !\n");
 		goto handle_exit;
 	}
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 1);
-	if (!res) {
-		dev_err(dev, "fail to get IRQ1 resource !\n");
-		rtn = -ENXIO;
+	rtn = platform_get_irq(pdev, 1);
+	if (rtn < 0)
 		goto handle_exit;
-	}
-	vppu->reg.vppu_ch1_irq = platform_get_irq(pdev, 1);
+	vppu->reg.vppu_ch1_irq = rtn;
 	rtn = devm_request_irq(dev, vppu->reg.vppu_ch1_irq, vppu_ch1_irq_handler, 0, pdev->name, vppu);
 	if (rtn) {
 		dev_err(dev, "fail to request vppu ch1 irq !\n");
 		goto handle_exit;
 	}
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 2);
-	if (!res) {
-		dev_err(dev, "fail to get IRQ2 resource !\n");
-		rtn = -ENXIO;
+	rtn = platform_get_irq(pdev, 2);
+	if (rtn < 0)
 		goto handle_exit;
-	}
-	vppu->reg.vdma_irq = platform_get_irq(pdev, 2);
+	vppu->reg.vdma_irq = rtn;
 	rtn = devm_request_irq(dev, vppu->reg.vdma_irq, vdma_irq_handler, 0, pdev->name, vppu);
 	if (rtn) {
 		dev_err(dev, "fail to request vdma irq !\n");
@@ -340,9 +332,8 @@ static const struct of_device_id mc_vppu_match[] = {
 
 MODULE_DEVICE_TABLE(of, mc_vppu_match);
 
-static int mc_vppu_remove(struct platform_device *pdev)
+static void mc_vppu_remove(struct platform_device *pdev)
 {
-	int rtn = 0;
 	struct mc_vppu *vppu = platform_get_drvdata(pdev);
 	vppu_context_t *vppu_handle = vppu_get_context();
 
@@ -351,8 +342,6 @@ static int mc_vppu_remove(struct platform_device *pdev)
 	mutex_destroy(&vppu_handle->vppu_mutex);
 	vppu_destroy_handle();
 	devm_kfree(&pdev->dev, vppu);
-
-	return rtn;
 }
 
 static struct platform_driver mc_vppu_driver = {

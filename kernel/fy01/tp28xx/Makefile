@@ -1,1 +1,2 @@
-obj-$(CONFIG_VIDEO_MOLCHIP_TP28XX) += tp2828.o ad_probe.o
+obj-m += tp28xx-ad.o
+tp28xx-ad-y := tp2828.o ad_probe.o

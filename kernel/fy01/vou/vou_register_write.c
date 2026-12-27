@@ -605,7 +605,7 @@ void set_image_block(vou_cfg_t *context, vou_dev_idx_e devId, vou_layer_idx_e la
 			size.mBits.width = 4;
 			size.mBits.height = 4;
 			printe("[%d]{%d}trigger err!\n", devId, layerId);
-			timeout = jiffies + msecs_to_jiffies(get_random_int()%20000 + 10000);
+			timeout = jiffies + msecs_to_jiffies(get_random_u32()%20000 + 10000);
 		}
 #endif
 		_vou_dev_write_register(context, devId, base_addr + IMG_BX_DES_SIZE_OFFSET, size.dwValue);

@@ -1,4 +1,0 @@
-config VIDEO_MOLCHIP_VPPU
-	tristate "MOLCHIP VPPU support"
-	help
-		This module makes the MOLCHIP VPPU Controller available.

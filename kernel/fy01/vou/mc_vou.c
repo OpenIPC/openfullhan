@@ -162,13 +162,13 @@ static int mc_vou_probe(struct platform_device *pdev)
 
 	mc_vou->dev = &pdev->dev;
 
-	mc_vou->context.regbase.topapb = devm_ioremap_nocache(dev, REG_TOP_APB_REG_BASE, 0x100);
+	mc_vou->context.regbase.topapb = devm_ioremap(dev, REG_TOP_APB_REG_BASE, 0x100);
 	dev_info(dev, "reg topapb %p\n", mc_vou->context.regbase.topapb);
 
-	mc_vou->context.regbase.topclk = devm_ioremap_nocache(dev, REG_TOP_CLK_CFG_BASE, 0x100);
+	mc_vou->context.regbase.topclk = devm_ioremap(dev, REG_TOP_CLK_CFG_BASE, 0x100);
 	dev_info(dev, "reg topclk %p\n", mc_vou->context.regbase.topclk);
 
-	mc_vou->context.regbase.analog = devm_ioremap_nocache(dev, REG_ANALOG_BASE, 0x100);
+	mc_vou->context.regbase.analog = devm_ioremap(dev, REG_ANALOG_BASE, 0x100);
 	dev_info(dev, "reg analog %p\n", mc_vou->context.regbase.analog);
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
@@ -177,7 +177,7 @@ static int mc_vou_probe(struct platform_device *pdev)
 		return PTR_ERR((__force void *)mc_vou->context.regbase.base);
 	dev_info(dev, "reg base %p\n", mc_vou->context.regbase.base);
 
-	mc_vou->context.regbase.vioapb = devm_ioremap_nocache(dev, REG_VIO_APB_REG_BASE, 0x100);
+	mc_vou->context.regbase.vioapb = devm_ioremap(dev, REG_VIO_APB_REG_BASE, 0x100);
 	dev_info(dev, "reg clk %p\n", mc_vou->context.regbase.vioapb);
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
@@ -186,21 +186,18 @@ static int mc_vou_probe(struct platform_device *pdev)
 		return PTR_ERR((__force void *)mc_vou->context.regbase.cvbs);
 	dev_info(dev, "reg cvbs %p\n", mc_vou->context.regbase.cvbs);
 
-	mc_vou->context.regbase.hdmi = devm_ioremap_nocache(dev, REG_HDMI_BASE, 0x10000);
+	mc_vou->context.regbase.hdmi = devm_ioremap(dev, REG_HDMI_BASE, 0x10000);
 	dev_info(dev, "reg hdmi %p\n", mc_vou->context.regbase.hdmi);
 
-	mc_vou->context.regbase.qos = devm_ioremap_nocache(dev, REG_VOU_QOS_BASE, 0x100);
+	mc_vou->context.regbase.qos = devm_ioremap(dev, REG_VOU_QOS_BASE, 0x100);
 	dev_info(dev, "reg qos %p\n", mc_vou->context.regbase.hdmi);
 
 	mutex_init(&mc_vou->mutex);
 
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
-	if (!res) {
-		dev_err(dev, "get IRQ resource failed.\n");
-		ret = -ENXIO;
+	ret = platform_get_irq(pdev, 0);
+	if (ret < 0)
 		goto exit;
-	}
-	mc_vou->context.regbase.irq_dhd = platform_get_irq(pdev, 0);
+	mc_vou->context.regbase.irq_dhd = ret;
 	ret = devm_request_irq(dev, mc_vou->context.regbase.irq_dhd, vou_irq_handler, 0,
 			pdev->name, mc_vou);
 	if (ret) {
@@ -209,14 +206,11 @@ static int mc_vou_probe(struct platform_device *pdev)
 		goto exit;
 	}
 
-	res = platform_get_resource(pdev, IORESOURCE_IRQ, 1);
-	if (!res) {
-		dev_err(dev, "get IRQ resource failed.\n");
-		ret = -ENXIO;
+	ret = platform_get_irq(pdev, 1);
+	if (ret < 0)
 		goto exit;
-	}
-	mc_vou->context.regbase.irq_dsd = platform_get_irq(pdev, 1);
-	ret = devm_request_irq(dev, mc_vou->context.regbase.irq_dsd, vou_irq_handler, 1,
+	mc_vou->context.regbase.irq_dsd = ret;
+	ret = devm_request_irq(dev, mc_vou->context.regbase.irq_dsd, vou_irq_handler, 0,
 			pdev->name, mc_vou);
 	if (ret) {
 		dev_err(dev, "failed to request irq_dsd\n");
@@ -251,7 +245,7 @@ exit:
 	return ret;
 }
 
-static int mc_vou_remove(struct platform_device *pdev)
+static void mc_vou_remove(struct platform_device *pdev)
 {
 	struct mc_vou_t *mc_vou = platform_get_drvdata(pdev);
 
@@ -265,8 +259,6 @@ static int mc_vou_remove(struct platform_device *pdev)
 	debugfs_remove(mc_vou->debugfs_dir);
 
 	devm_kfree(&pdev->dev, mc_vou);
-
-	return 0;
 }
 
 static const struct of_device_id mc_vou_match[] = {
