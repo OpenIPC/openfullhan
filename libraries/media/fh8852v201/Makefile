@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The SDK's media libraries for FH8852V201, on the fh_media module
+CC := $(CROSS_COMPILE)gcc
+CFLAGS ?= -Os
+COMMON := ../fh8626v100
+ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
+	-D_FILE_OFFSET_BITS=64 -I. -I$(COMMON) -I$(COMMON)/dsp \
+	-I../../include/fh8852v200 -I../../../kernel/fh8626v100
+
+LIBS := libdsp.so libvmm.so
+libdsp-objs := dsp/vpss.o dsp/venc.o dsp/sets.o \
+	common/dsp/sys.o common/dsp/h264.o common/dsp/jpeg.o \
+	common/dsp/rc.o common/dsp/bgm.o
+libvmm-objs := vmm/vmm.o
+
+all: $(LIBS)
+
+.SECONDARY:
+.SECONDEXPANSION:
+%.so: $$(%-objs) $$(%-libs)
+	$(CC) -shared -Wl,-soname,$@ -Wl,-z,defs $(LDFLAGS) -o $@ $^ -lpthread -lm
+
+common/%.o: $(COMMON)/%.c
+	@mkdir -p $(@D)
+	$(CC) $(ALL_CFLAGS) -MMD -c -o $@ $<
+
+%.o: %.c
+	$(CC) $(ALL_CFLAGS) -MMD -c -o $@ $<
+
+-include $(wildcard */*.d */*/*.d)
+
+.PHONY: all

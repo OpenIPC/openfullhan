@@ -73,6 +73,7 @@ struct vpu_buf {
 struct vpu_channel {
 	struct fh_media_file *owner;
 	unsigned int width, height, stride, rows;
+	unsigned int luma_size;
 	unsigned int num;
 	struct vpu_buf buf[FH_VPU_MAX_BUFFERS];
 	bool run;
@@ -118,7 +119,7 @@ static void vpu_set_buffer(struct fh_vpu *vpu, unsigned int c, int index)
 	ch->cur = index;
 	ch->buf[index].state = BUF_HW;
 	vpu_write(vpu, luma, VPU_ADDR_Y(c));
-	vpu_write(vpu, luma + ch->stride * ch->rows, VPU_ADDR_C(c));
+	vpu_write(vpu, luma + ch->luma_size, VPU_ADDR_C(c));
 }
 
 /*
@@ -382,7 +383,7 @@ static int fh_vpu_channel(struct fh_media_file *file, void __user *arg)
 	struct fh_vpu_channel cfg;
 	struct fh_media_mem *mem;
 	struct vpu_channel *ch;
-	unsigned int i, luma;
+	unsigned int i, size;
 
 	if (copy_from_user(&cfg, arg, sizeof(cfg)))
 		return -EFAULT;
@@ -414,11 +415,13 @@ static int fh_vpu_channel(struct fh_media_file *file, void __user *arg)
 	ch->stride = ALIGN(cfg.width, 32);
 	ch->rows = ALIGN(cfg.height, 16);
 	ch->sequence = 0;
-	luma = ch->stride * ch->rows;
+	/* The encoder takes chroma at whole KiB */
+	ch->luma_size = ALIGN(ch->stride * ch->rows, SZ_1K);
+	size = ch->luma_size + ch->stride * ch->rows / 2;
 
 	memset(ch->buf, 0, sizeof(ch->buf));
 	for (i = 0; i < cfg.buffers; i++) {
-		mem = fh_media_alloc(file, luma * 3 / 2);
+		mem = fh_media_alloc(file, size);
 		if (IS_ERR(mem)) {
 			ch->num = i;
 			vpu_channel_free(vpu, ch);
@@ -494,7 +497,7 @@ static int fh_vpu_get(struct fh_media_file *file, void __user *arg)
 		return -EPIPE;
 	}
 	frame.luma = ch->buf[i].mem->dma;
-	frame.chroma = frame.luma + ch->stride * ch->rows;
+	frame.chroma = frame.luma + ch->luma_size;
 	frame.time_us = ch->buf[i].time_us;
 	frame.sequence = ch->buf[i].sequence;
 	spin_unlock_irq(&vpu->irqlock);
