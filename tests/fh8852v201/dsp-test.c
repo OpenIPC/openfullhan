@@ -141,7 +141,7 @@ int main(int argc, char **argv)
 {
 	struct { FILE *out; int kbits; unsigned pics, idr, bytes; } chn[2] = { 0 };
 	FH_VPU_SIZE vi = { { 1920, 1080 } };
-	struct fh_csi_config csi = { 2, 8 };
+	struct fh_csi_config csi = { 2, 0xb };
 	unsigned int rate = 24000000;
 	volatile unsigned int *isp;
 	double end, half;

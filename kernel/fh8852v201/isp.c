@@ -29,8 +29,6 @@
 #define CSI_DPHY_RSTZ		0x44
 
 #define DPHY_ENABLE		0x04
-#define DPHY_LANE_CFG		0x20
-#define DPHY_LANE_EN		0x24
 #define DPHY_RATE		0x28
 #define DPHY_TIMEOUT(n)		(0x30 + (n) * 4)
 
@@ -43,8 +41,8 @@
 #define CSI_WRAP_RESET		0x10
 
 /* The D-PHY's codes, from 1300-1499 Mbit/s down to 80-99 */
-#define CSI_RATE_MIN		0x06
-#define CSI_RATE_MAX		0x0f
+#define CSI_RATE_MIN		0x07
+#define CSI_RATE_MAX		0x14
 
 #define PMU_RESET		0x004c
 #define PMU_RESET_MIPI_WRAP	BIT(13)
@@ -192,8 +190,6 @@ static int fh_csi_start(struct fh_media_file *file, void __user *arg)
 	writel(1, isp->dphy + DPHY_ENABLE);
 	for (i = 0; i < 5; i++)
 		writel(10000, isp->dphy + DPHY_TIMEOUT(i));
-	writel(0x01140114, isp->dphy + DPHY_LANE_CFG);
-	writel(0x01010101, isp->dphy + DPHY_LANE_EN);
 	writel(cfg.rate_range * 0x01010101, isp->dphy + DPHY_RATE);
 
 	writel(cfg.lanes - 1, isp->csi + CSI_LANES);

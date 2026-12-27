@@ -35,17 +35,34 @@ static int device(void)
 /* The SDK's names of the bit rates to this PHY's codes, which go down */
 static unsigned int rate_range(int frq_range)
 {
-	static const unsigned char code[] = {
-		0x0f, 0x0d, 0x0b, 0x09, 0x09, 0x08, 0x08,
-		0x07, 0x07, 0x07, 0x07, 0x07, 0x06,
-	};
-
-	if (frq_range == R_100_109)
+	switch (frq_range) {
+	case R_80_89: case R_90_99:
+		return 0x14;
+	case R_100_109:
+		return 0x12;
+	case R_110_129:
+		return 0x10;
+	case R_130_139:
+		return 0x0f;
+	case R_140_149: case R_150_169: case R_170_179:
+		return 0x0e;
+	case R_180_199: case R_200_219: case R_220_239: case R_240_249:
 		return 0x0d;
-	if (frq_range == R_130_139 || frq_range == R_140_149)
+	case R_250_269: case R_270_299: case R_300_329: case R_330_359:
 		return 0x0c;
-	frq_range &= 0xf;
-	return frq_range < (int)sizeof(code) ? code[frq_range] : 0x06;
+	case R_360_399: case R_400_449: case R_450_499:
+		return 0x0b;
+	case R_500_549: case R_550_599: case R_600_649: case R_650_699:
+	case R_700_749: case R_750_799:
+		return 0x0a;
+	case R_800_849: case R_850_899: case R_900_949: case R_950_999:
+		return 0x09;
+	case R_1000_1049: case R_1050_1099: case R_1100_1149:
+	case R_1150_1199: case R_1200_1249: case R_1250_1299:
+		return 0x08;
+	default:
+		return 0x07;
+	}
 }
 
 EXPORT void mipi_init(struct mipi_conf *config)
