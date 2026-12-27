@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
 # The media drivers of Molchip FY01 (MC6630, MC6830)
-obj-m += mmz/ fy_media/ fybase/ sys/ jpeg/ tp28xx/ vdu/ viu/ vou/ vppu/ vpu/ i2s/ acw/ vdsp/
+obj-m += mmz/ fy_media/ fybase/ sys/ jpeg/ tp28xx/ vdu/ viu/ vou/ vppu/ vpu/ i2s/ acw/ vdsp/ tp2830/
 # The frame buffers need the kernel's frame buffer core
 obj-$(if $(CONFIG_FB),m) += fyfb/

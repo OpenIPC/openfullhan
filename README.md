@@ -215,7 +215,8 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `viu` | video input (`/dev/vi`) | same results as Molchip's `viu.ko` through `libmpi` and over 2378 random calls, except where Molchip's has bugs or this one checks more. qemu-bench has no video input: a test module wrote the frames and raised the interrupts, so no real picture has gone through it |
 | `i2s` | sound: AI, AO, AENC and ADEC (`/dev/i2s-0` to `-3`) | `libmpi` records, plays, encodes and decodes: the same samples as with Molchip's `i2s.ko`, and the same results over 1800 random calls. It programs the sound's channels of the DMA controller itself: Linux 7.3 has no driver for it |
 | `acw` | external audio codec NAU88C10 (`/dev/acw`, `project=nau88c10`), or none (`project=none`) | the same register writes as Molchip's `acw.ko` for each call, into a made-up I2C chip of a test module; not tried with a real codec |
-| `tp28xx-ad` | TP28xx analogue front end | loads and unloads |
+| `tp28xx-ad` | TP28xx analogue front end, Molchip's older source: a test call only | loads and unloads |
+| `tp2830` | TP28xx analogue front end: finds the formats of the cameras, sends PTZ commands (`/dev/tp2830`) | a test module played the chip: for 17 kinds of chip the same register writes as Molchip's `tp2830.ko` for start-up, for each format and each call, and the same steps while made-up cameras came, went and changed. Not tried with a real chip |
 | `vdsp` | loads and starts the vision DSP, passes requests (`/dev/mc_vdsp`, sysfs) | same results as Molchip's `vdsp.ko` for its files, calls and `mmap`, except that a wrong `mmap` fails with another error. No DSP program has run: qemu-bench only answers the requests |
 
 All of this was in qemu-bench's `fy01` machine only, not on hardware.
@@ -229,11 +230,10 @@ The goal is Molchip's MPP interface, so that `libmpi` runs unchanged. `fybase`,
 without source; the scaler filters and default settings of `vpu` are from
 Molchip's GPL `vpu.ko`. `libmpi` decodes video with `mmz`, `fy_media`, `fybase`,
 `sys` and `vdu`, scales it and draws with `vppu` and `vpu`, shows it with `vou`,
-does JPEG with `jpeg`, and sets up and reads video input with `viu`. `fyfb`
-gives applications frame buffers on top of the video. `tp28xx-ad` has none of
-the interface of Molchip's `tp2830.ko`, which finds the format of the cameras.
-The rest of it does not run yet: `media_process`, the `veu` encoder and others
-are still to be written.
+does JPEG with `jpeg`, sets up and reads video input with `viu`, and records and
+plays sound with `i2s`. `fyfb` gives applications frame buffers on top of the
+video, `tp2830` finds the formats of the cameras. The rest of it does not run
+yet: the `veu` encoder and its background model are still to be written.
 
 ```sh
 make -C <linux 7.3 build> M=$PWD/kernel/fy01 ARCH=arm CROSS_COMPILE=arm-linux- modules

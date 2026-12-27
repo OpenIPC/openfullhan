@@ -1,0 +1,759 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * TP28xx: set-up of a chip, its outputs, its clocks, the format of a channel.
+ * The register values are those of tp2830.ko (GPL) in Molchip's SDK release.
+ */
+#include <linux/array_size.h>
+#include <linux/delay.h>
+#include <linux/printk.h>
+
+#include "tp2830.h"
+
+struct tp_seq {
+	const struct tp_op *ops;
+	int num;
+};
+
+#define SEQ(...) { (const struct tp_op[]){ __VA_ARGS__ },		\
+	sizeof((const struct tp_op[]){ __VA_ARGS__ }) / sizeof(struct tp_op) }
+#define W(r, v)		{ r, 0, v }
+#define SET(r, bits)	{ r, 0xff & ~(bits), bits }
+#define CLR(r, bits)	{ r, 0xff & ~(bits), 0 }
+#define PUT(r, mask, v)	{ r, 0xff & ~(mask), v }
+
+static void tp_run(const struct tp_chip *c, const struct tp_op *op, int num)
+{
+	for (; num--; op++) {
+		if (op->reg == TP_OP_RX)
+			tp_rx_init(c, op->val);
+		else if (op->keep)
+			tp_update(c, op->reg, ~op->keep, op->val);
+		else
+			tp_write(c, op->reg, op->val);
+	}
+}
+
+static void tp_run_seq(const struct tp_chip *c, const struct tp_seq *s)
+{
+	tp_run(c, s->ops, s->num);
+}
+
+/* Channels 0-3, 5 for the page of the coax data, 9 for audio; others: all channels */
+void tp_set_page(const struct tp_chip *c, u32 page)
+{
+	if (page == 5)
+		page = PAGE_DATA;
+	else if (page == 9)
+		page = PAGE_AUDIO;
+	else if (page >= TP_CHANNELS)
+		page = TP_CH_ALL;
+	tp_write(c, TP_PAGE, page);
+}
+
+/* ---- receiver of the data on the coax cable ---- */
+
+static const u8 rx_2829[][15] = {
+	{ 0x00, 0x00, 0x07, 0x08, 0x00, 0x00, 0x04, 0x00, 0x00, 0x60, 0x10, 0x06, 0xbe, 0x39, 0x27 },
+	{ 0x00, 0x00, 0x07, 0x08, 0x09, 0x0a, 0x04, 0x00, 0x00, 0x60, 0x10, 0x06, 0xbe, 0x39, 0x27 },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x05, 0xbf, 0x11, 0x60, 0x0b, 0x04, 0xf0, 0xd8, 0x2f },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x02, 0xdf, 0x88, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+	{ 0x00, 0x00, 0x07, 0x08, 0x09, 0x0a, 0x09, 0xd9, 0xd3, 0x60, 0x08, 0x04, 0xf0, 0xd8, 0x2f },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x03, 0x52, 0x53, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+};
+
+static const u8 rx_2826[][15] = {
+	{ 0x00, 0x00, 0x07, 0x08, 0x00, 0x00, 0x04, 0x00, 0x00, 0x60, 0x10, 0x06, 0xbe, 0x39, 0x27 },
+	{ 0x00, 0x00, 0x07, 0x08, 0x09, 0x0a, 0x04, 0x00, 0x00, 0x60, 0x10, 0x06, 0xbe, 0x39, 0x27 },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x05, 0xbf, 0x11, 0x60, 0x0b, 0x04, 0xf0, 0xd8, 0x2f },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x02, 0xdf, 0x88, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x04, 0xec, 0xe9, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x03, 0x52, 0x53, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+};
+
+static const u8 rx_2831[][15] = {
+	{ 0x00, 0x00, 0x07, 0x08, 0x00, 0x00, 0x04, 0x00, 0x00, 0x60, 0x10, 0x06, 0xbe, 0x39, 0x27 },
+	{ 0x00, 0x00, 0x07, 0x08, 0x09, 0x0a, 0x04, 0x00, 0x00, 0x60, 0x10, 0x06, 0xbe, 0x39, 0x27 },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x05, 0xbf, 0x11, 0x60, 0x0d, 0x04, 0xf0, 0xd8, 0x2f },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x03, 0x48, 0x9b, 0x60, 0x18, 0x04, 0xf0, 0xd8, 0x2f },
+	{ 0x00, 0x00, 0x07, 0x08, 0x09, 0x0a, 0x04, 0xc9, 0xe3, 0x60, 0x0e, 0x04, 0xf0, 0xd8, 0x2f },
+	{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x03, 0x52, 0x53, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+};
+
+/* format: 0 TVI, 1 TVI burst, 2-4 AHD, 5 the same at start-up; others: off */
+void tp_rx_init(const struct tp_chip *c, u32 format)
+{
+	const u8 (*table)[15];
+	u8 a7 = 3, a8 = 0;
+	int i;
+
+	if (c->type & FAM_2831)
+		table = rx_2831;
+	else if (c->type & (FAM_2827C | FAM_2829))
+		table = rx_2829;
+	else if (c->type & FAM_2826)
+		table = rx_2826;
+	else
+		return;
+
+	if (format >= ARRAY_SIZE(rx_2829)) {
+		format = 0;
+		a7 = 0;
+	} else if ((format == 3 && !(c->type & FAM_2831)) ||
+		   (format == 4 && c->type & FAM_2826)) {
+		a7 = 0x27;
+		a8 = 0x0f;
+	}
+	for (i = 0; i < 15; i++)
+		tp_write(c, 0xc9 + i, table[format][i]);
+	tp_write(c, 0xa8, a8);
+	tp_write(c, 0xa7, a7);
+}
+
+/* ---- clocks of the outputs ---- */
+
+/* outputs for four channels, or for two (channels 2 and 3 are on those of 0 and 1) */
+#define FOUR_PORTS	(TP2827 | TP2827C | TP2829 | TP2831)
+#define TWO_PORTS	(TP2826 | TP2826C | TP2828 | TP2830)
+
+/* four places for a channel's clock and data, in SDR_1CH and DDR_1CH */
+static const struct {
+	u8 reg, mask, half, data;
+} clk_slot[] = {
+	{ 0xfa, 0x07, 0x01, 0xf6 },
+	{ 0xfa, 0x70, 0x10, 0xf7 },
+	{ 0xfb, 0x07, 0x01, 0xf8 },
+	{ 0xfb, 0x70, 0x10, 0xf9 },
+};
+
+static void tp_clock_one(const struct tp_chip *c, int ch, enum tp_clock clk)
+{
+	static const u8 data_sdr[] = { 0x00, 0x11, 0x22, 0x33 };
+	static const u8 data_ddr[] = { 0x04, 0x15, 0x26, 0x37 };
+	static const u8 data_ddr_2826[] = { 0x40, 0x51, 0x62, 0x73 };
+	const u8 *data = data_sdr;
+	int i, slot, first = ch, last = ch;
+	bool four;
+
+	if (c->type & (FOUR_PORTS | TWO_PORTS)) {
+		four = c->type & FOUR_PORTS;
+	} else {
+		if (c->output == DDR_1CH ||
+		    (clk == TP_CLK_297 && !(c->type & TP2853C)))
+			return;
+		four = c->type & (TP2802 | TP2834);
+	}
+
+	if (clk == TP_CLK_297) {
+		data = c->type & FAM_2826 ? data_ddr_2826 : data_ddr;
+		if (c->output == SDR_1CH && c->type & (FOUR_PORTS | TWO_PORTS))
+			tp_update(c, 0x35, 0, 0x40);
+	}
+
+	if (ch == TP_CH_ALL) {
+		first = 0;
+		last = four ? 3 : 1;
+	}
+	for (i = first; i <= last; i++) {
+		if (four)
+			slot = i;
+		else if (c->type & TWO_PORTS)
+			slot = (i & 1) * 2;
+		else
+			slot = i & 1;
+		tp_update(c, clk_slot[slot].reg, clk_slot[slot].mask,
+			  clk == TP_CLK_74 ? clk_slot[slot].half : 0);
+		if (c->output == DDR_1CH)
+			tp_write(c, clk_slot[slot].data, data[i]);
+	}
+}
+
+static void tp_clock_ddr2(const struct tp_chip *c, int ch, enum tp_clock clk)
+{
+	static const u8 half[] = { 0x01, 0x02, 0x04, 0x08, 0x0f };
+	static const u8 mux4[] = { 0x01, 0x02, 0x40, 0x80, 0xc3 };
+	u8 bits = c->type & TWO_PORTS ? half[ch] : mux4[ch];
+	bool on = clk == TP_CLK_74;
+
+	if (c->type & (FOUR_PORTS | TWO_PORTS)) {
+		if (clk == TP_CLK_297)
+			tp_update(c, 0x35, 0, 0x40);
+		tp_update(c, 0x46, half[ch], on ? half[ch] : 0);
+		tp_update(c, 0x47, bits, on ? bits : 0);
+		tp_update(c, 0x49, bits, on ? bits : 0);
+	} else if (c->type & TP2853C ||
+		   (c->type & (TP2833 | FAM_2853C | TP2816) &&
+		    clk != TP_CLK_297)) {
+		tp_update(c, 0x47, bits, on ? bits : 0);
+	}
+}
+
+static void tp_set_clock(const struct tp_chip *c, int ch, enum tp_clock clk)
+{
+	switch (c->output) {
+	case SDR_1CH:
+	case DDR_1CH:
+		tp_clock_one(c, ch, clk);
+		break;
+	case DDR_2CH:
+		tp_clock_ddr2(c, ch, clk);
+		break;
+	default:
+		if (clk == TP_CLK_148 && c->type != TP2802)
+			tp_update(c, 0x35, 0, 0x40);
+	}
+}
+
+/* ---- the format of a channel ---- */
+
+static void tp_run_sets(const struct tp_chip *c, const struct tp_set *s,
+			u32 num, u32 std)
+{
+	for (; num--; s++)
+		if (s->chips & c->type && s->stds & BIT(std))
+			tp_run(c, s->ops, s->num);
+}
+
+/* ch is a channel or TP_CH_ALL */
+int tp_set_mode(const struct tp_chip *c, u32 ch, u32 mode, u32 std)
+{
+	const struct tp_mode *m = tp_find_mode(mode);
+	u8 bit = ch < TP_CHANNELS ? BIT(ch) : 0x0f;
+	int i;
+
+	if (std == STD_HDA_DEFAULT)
+		std = STD_HDA;
+	else if (std > STD_HDC_DEFAULT)
+		std = STD_HDC_DEFAULT + 1;	/* no set is for it alone */
+
+	tp_write(c, TP_PAGE, ch);
+	if (!m)
+		return -EINVAL;
+	ad_log(FY_LOG_INFO, "chip:%02x,mode:%02x,ch:%02x,std:%02x\n",
+	       c->no, mode, ch, std);
+
+	/* a TP2802 has the register for some formats only */
+	if (m->reg35 && (c->type != TP2802 || m->mode >= MODE_MEGA ||
+			 m->mode == MODE_PAL || m->mode == MODE_NTSC))
+		tp_write(c, 0x35, m->reg35);
+	if (m->reg36)
+		tp_write(c, 0x36, m->reg36);
+	if (m->size[0])
+		for (i = 0; i < ARRAY_SIZE(m->size); i++)
+			tp_write(c, 0x15 + i, m->size[i]);
+	tp_update(c, 0x02, 0x07, m->reg02);
+	tp_update(c, 0xf5, bit, m->clk == TP_CLK_74 ? bit : 0);
+
+	if (m->first_chips & c->type)
+		tp_run_sets(c, m->first, m->num_first, std);
+	tp_run_sets(c, m->sets, m->num_sets, std);
+	tp_set_clock(c, ch, m->clk);
+	return 0;
+}
+
+/* ---- a channel without a camera ---- */
+
+static const struct {
+	u32 chips;
+	struct tp_seq seq;
+} reset_seqs[] = {
+	{ TP2823, SEQ(CLR(0x06, 0x04), W(0x07, 0x40), PUT(0x26, 0x03, 0x01)) },
+	{ TP2822, SEQ(CLR(0x06, 0x04), W(0x07, 0x40)) },
+	{ TP2802, SEQ(W(0x3a, 0x01), W(0x0b, 0xc0), W(0x07, 0xc0),
+		      W(0x2e, 0x70), W(0x39, 0x42), W(0x09, 0x24),
+		      CLR(0x06, 0x84)) },
+	{ TP2834, SEQ(W(0x07, 0xc0), W(0x0b, 0xc0), W(0x22, 0x35),
+		      PUT(0x26, 0x03, 0x01), CLR(0x06, 0x04)) },
+	{ TP2833, SEQ(W(0x07, 0xc0), W(0x0b, 0xc0), W(0x22, 0x36),
+		      W(0x38, 0x40), CLR(0x26, 0x01), CLR(0x06, 0x04)) },
+	{ FAM_2853C, SEQ(W(0x07, 0xc0), W(0x0b, 0xc0), W(0x21, 0x84),
+			 W(0x38, 0x00), W(0x3a, 0x32), W(0x3b, 0x25),
+			 CLR(0x26, 0x01), CLR(0x06, 0x04)) },
+	{ FAM_2826, SEQ(W(0x07, 0xc0), W(0x0b, 0xc0), W(0x21, 0x88),
+			W(0x38, 0x00), W(0x39, 0x0c), W(0x3a, 0x22),
+			W(0x3b, 0x27), CLR(0x26, 0x01), CLR(0x06, 0x04)) },
+	{ FAM_2827C, SEQ(W(0x07, 0xc0), W(0x0b, 0xc0), W(0x21, 0x84),
+			 W(0x38, 0x00), W(0x39, 0x1c), W(0x3a, 0x32),
+			 W(0x3b, 0x26), CLR(0x26, 0x01), CLR(0x06, 0x04)) },
+	{ FAM_2829, SEQ(W(0x07, 0xc0), W(0x0b, 0xc0), W(0x21, 0x84),
+			W(0x38, 0x00), W(0x39, 0x1c), W(0x3a, 0x32),
+			W(0x3b, 0x25), CLR(0x26, 0x01), CLR(0x06, 0x04)) },
+	{ FAM_2831, SEQ(W(0x07, 0xc0), W(0x0b, 0xc0), W(0x0c, 0x03),
+			W(0x0d, 0x50), W(0x0e, 0x00), W(0x21, 0x84),
+			W(0x38, 0x00), W(0x39, 0x1c), W(0x3a, 0x32),
+			W(0x3b, 0x25), CLR(0x26, 0x01), CLR(0x06, 0x04)) },
+};
+
+/* On the page that is set: a channel's or all */
+void tp_reset_channel(const struct tp_chip *c, u32 ch)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(reset_seqs); i++)
+		if (reset_seqs[i].chips & c->type)
+			tp_run_seq(c, &reset_seqs[i].seq);
+	if (c->type == TP2802 && ch < TP_CHANNELS) {
+		tp_update(c, 0xf5, BIT(ch), 0);
+		tp_update(c, clk_slot[ch].reg, clk_slot[ch].mask, 0);
+	}
+}
+
+/* ---- the outputs at start-up ---- */
+
+/* In SDR_1CH the clocks are those of the first format */
+static void tp_output_clock(const struct tp_chip *c, bool fb)
+{
+	u32 mode = tp_first_mode;
+	u8 a, b;
+
+	if ((mode & ~4) == MODE_PAL || (mode & ~4) == MODE_NTSC) {
+		a = 0x11;
+		b = 0x11;
+	} else if (mode & MODE_HALF) {
+		a = 0x43;
+		b = 0x65;
+	} else {
+		return;
+	}
+	tp_update(c, 0xfa, 0x77, a);
+	if (fb)
+		tp_update(c, 0xfb, 0x77, b);
+}
+
+static const struct tp_seq out_2823[] = {
+	[SDR_1CH] = SEQ(W(0xfa, 0x88), W(0xf6, 0x00), W(0xf7, 0x11)),
+	[SDR_2CH] = SEQ(W(0xfa, 0x00), W(0xf6, 0x10), W(0xf7, 0x23)),
+	[DDR_2CH] = SEQ(W(0xfa, 0x88), W(0xf6, 0x18), W(0xf7, 0x23),
+			W(0x45, 0x54), W(0xf4, 0xa0), W(0xf3, 0x22),
+			W(0x46, 0xc3)),
+	[DDR_4CH] = SEQ(W(0xfa, 0x88), W(0xf6, 0x09), W(0xf7, 0x01),
+			W(0x50, 0xa3), W(0x51, 0xa3), W(0x45, 0x54),
+			W(0xf4, 0xa0), W(0xf3, 0x11), W(0x46, 0xff)),
+};
+static const struct tp_seq out_2834[] = {	/* TP2834 */
+	[SDR_1CH] = SEQ(W(0xfa, 0x88), W(0xfb, 0x88), W(0xf6, 0x00),
+			W(0xf7, 0x11), W(0xf8, 0x22), W(0xf9, 0x33)),
+	[SDR_2CH] = SEQ(W(0xfa, 0x88), W(0xfb, 0x88), W(0xf6, 0x10),
+			W(0xf7, 0x32), W(0xf8, 0x10), W(0xf9, 0x23)),
+	[DDR_2CH] = SEQ(W(0xfa, 0x88), W(0xfb, 0x88), W(0x45, 0x54),
+			W(0xf4, 0xa0), W(0xf6, 0x18), W(0xf7, 0x23),
+			W(0xf8, 0x10), W(0xf9, 0x23), W(0xf3, 0x22),
+			W(0xf2, 0x22)),
+	[DDR_4CH] = SEQ(W(0xfa, 0x88), W(0xfb, 0x88), W(0x45, 0x54),
+			W(0xf4, 0xa0), W(0xf6, 0x28), W(0xf7, 0x02),
+			W(0xf8, 0x20), W(0xf9, 0x02), W(0x50, 0xb1),
+			W(0x51, 0x93), W(0x52, 0xb1), W(0x53, 0x93),
+			W(0xf3, 0x11), W(0xf2, 0x11)),
+};
+
+/* TP2822 to TP2853C have no DDR_1CH: it is SDR_1CH */
+static void tp_output_old(struct tp_chip *c)
+{
+	bool is_2834 = c->type == TP2834;
+
+	if (c->output == DDR_1CH)
+		c->output = SDR_1CH;
+	tp_run_seq(c, is_2834 ? &out_2834[c->output] : &out_2823[c->output]);
+	if (c->output == SDR_1CH)
+		tp_output_clock(c, is_2834);
+}
+
+static void tp_output_new(const struct tp_chip *c)
+{
+	/* registers 0xf5, 0xf1, 0x4d, 0x4e, then for each output 0xf4, 0xf3 (0xf2 is the same) */
+	static const struct {
+		u32 chips;
+		u8 f5, f1, r4d, r4e;
+		u8 f4[TP_OUTPUTS], f3[TP_OUTPUTS];
+	} regs[] = {
+		{ TP2826 | TP2816, 0, 0x07, 0x07, 0x05,
+		  { 0x00, 0x00, 0xa0, 0xa0, 0xa0 }, { 0x00, 0x00, 0x07, 0x07, 0x77 } },
+		{ TP2827, 0, 0x03, 0x0f, 0x0f,
+		  { 0x00, 0x00, 0xa0, 0xa0, 0xa0 }, { 0x77, 0x77, 0x77, 0x77, 0x77 } },
+		{ TP2826C, 0x00, 0x04, 0x0f, 0x0f,
+		  { 0x00, 0x00, 0xe0, 0xe0, 0xe0 }, { 0x77, 0x77, 0x77, 0x77, 0x77 } },
+		{ TP2827C, 0x00, 0x00, 0x0f, 0x0f,
+		  { 0x00, 0x00, 0xe0, 0xe0, 0xe0 }, { 0x77, 0x77, 0x77, 0x77, 0x77 } },
+		{ TP2828, 0xf0, 0x14, 0x07, 0x05,
+		  { 0x80, 0x80, 0xa0, 0xa0, 0xa0 }, { 0x00, 0x00, 0x00, 0x00, 0x00 } },
+		{ TP2829, 0xf0, 0x00, 0x0f, 0x0f,
+		  { 0x80, 0x80, 0xa0, 0xa0, 0xa0 }, { 0x77, 0x77, 0x77, 0x77, 0x77 } },
+		{ TP2830, 0x00, 0x04, 0x07, 0x05,
+		  { 0x80, 0x80, 0xa0, 0xa0, 0xa0 }, { 0x07, 0x07, 0x00, 0x00, 0x07 } },
+		{ TP2831, 0xf0, 0x00, 0x0f, 0x0f,
+		  { 0x80, 0x80, 0xa0, 0xa0, 0xa0 }, { 0x77, 0x77, 0x77, 0x77, 0x77 } },
+	};
+	/* registers 0xf6-0xf9: which channels go to a port */
+	static const u8 port[TP_OUTPUTS][4] = {
+		[SDR_1CH] = { 0x00, 0x11, 0x22, 0x33 },
+		[SDR_2CH] = { 0x10, 0x23, 0x10, 0x23 },
+		[DDR_2CH] = { 0x10, 0x23, 0x10, 0x23 },
+		[DDR_4CH] = { 0x10, 0x10, 0x10, 0x10 },
+		[DDR_1CH] = { 0x04, 0x15, 0x26, 0x37 },
+	};
+	bool only2 = c->type & (TP2826 | TP2816);	/* no 0xf7, 0xf9 */
+	bool after = c->type & (FAM_2826 | FAM_2827C);
+	u32 out = c->output;
+	int i, r;
+	u8 v;
+
+	for (r = 0; r < ARRAY_SIZE(regs); r++)
+		if (regs[r].chips & c->type)
+			break;
+	if (r == ARRAY_SIZE(regs))
+		return;
+
+	if (!(c->type & FAM_2826))
+		tp_write(c, 0xf5, regs[r].f5);
+	tp_write(c, 0xf1, regs[r].f1);
+	if (!after) {
+		tp_write(c, 0x4d, regs[r].r4d);
+		tp_write(c, 0x4e, regs[r].r4e);
+	}
+	tp_write(c, 0x4f, 0x03);
+	tp_write(c, 0xfa, 0x88);
+	tp_write(c, 0xfb, c->type & FAM_2826 &&
+			  (out == DDR_2CH || out == DDR_4CH) ? 0x00 : 0x88);
+	if (c->type == TP2828 && out >= DDR_2CH)
+		tp_write(c, 0x45, 0x09);
+	if (c->type != TP2826C || out >= DDR_2CH)
+		tp_write(c, 0xf4, regs[r].f4[out]);
+
+	for (i = 0; i < 4; i++) {
+		if (only2 && i & 1)
+			continue;
+		v = port[out][i];
+		if (out == SDR_2CH || out == DDR_2CH) {
+			if (only2)
+				v = i ? 0x23 : 0x10;
+			else if (c->type & TWO_PORTS)
+				v = i < 2 ? 0x10 : 0x23;
+		} else if (only2 && out == SDR_1CH) {
+			v = i ? 0x11 : 0x00;
+		} else if (c->type & FAM_2826 && out == DDR_1CH) {
+			v = (only2 ? i / 2 : i) * 0x11 + 0x40;
+		}
+		tp_write(c, 0xf6 + i, v);
+	}
+	for (i = 0; i < 4; i++)
+		if (!only2 || !(i & 1))
+			tp_write(c, 0x50 + i, out == DDR_4CH ? 0xb2 : 0x00);
+	tp_write(c, 0xf3, regs[r].f3[out]);
+	tp_write(c, 0xf2, regs[r].f3[out]);
+	if (out == SDR_1CH)
+		tp_output_clock(c, true);
+	if (after) {
+		tp_write(c, 0x4d, regs[r].r4d);
+		tp_write(c, 0x4e, regs[r].r4e);
+	}
+}
+
+/* ---- start-up ---- */
+
+/* what the stream says of itself: the number of the channel */
+static void tp_channel_id(const struct tp_chip *c)
+{
+	int i;
+
+	for (i = 0; i < TP_CHANNELS; i++) {
+		tp_write(c, TP_PAGE, i);
+		tp_write(c, 0x34, 0x10 + (c->output == DDR_4CH ? i : i & 1));
+	}
+}
+
+static void tp_ptz_defaults(const struct tp_chip *c)
+{
+	static const u8 rx[][15] = {
+		{ 0x00, 0x00, 0x06, 0x07, 0x08, 0x09, 0x03, 0x48, 0x34, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+		{ 0x00, 0x00, 0x05, 0x06, 0x08, 0x09, 0x03, 0x48, 0x34, 0x60, 0x10, 0x04, 0xf0, 0xd8, 0x17 },
+	};
+	int i, page;
+
+	if (c->type & FAM_2826) {
+		for (i = 0; i < 15; i++)
+			tp_write(c, 0xc9 + i, rx[0][i]);
+		return;
+	}
+	for (page = 0; page <= PAGE_DATA; page += PAGE_DATA) {
+		tp_write(c, TP_PAGE, page);
+		for (i = 0; i < 15; i++)
+			tp_write(c, 0xc9 + i, rx[0][i]);
+		for (i = 0; i < 15; i++)
+			tp_write(c, 0xe1 + i, rx[1][i]);
+	}
+	tp_write(c, 0x7e, 0x0f);
+	tp_write(c, 0xb9, 0x0f);
+}
+
+static const struct tp_seq audio_2827c =
+	SEQ(W(0x17, 0x00), W(0x1b, 0x01), W(0x18, 0x90), W(0x19, 0x1f),
+	    W(0x1a, 0x15), W(0x37, 0x20), W(0x38, 0x38), W(0x3e, 0x12),
+	    W(0x39, 0xdd), W(0x3a, 0xdd), W(0x1f, 0x0c), W(0x3d, 0x01));
+static const struct tp_seq audio_2829 =
+	SEQ(W(0x17, 0x00), W(0x1b, 0x01), W(0x18, 0x90), W(0x19, 0x1f),
+	    W(0x1a, 0x15), W(0x37, 0x20), W(0x38, 0x38), W(0x3e, 0x00),
+	    W(0x3d, 0x01));
+static const struct tp_seq audio_2831 =
+	SEQ(W(0x17, 0x00), W(0x1b, 0x01), W(0x18, 0xd0), W(0x19, 0x1f),
+	    W(0x1a, 0x15), W(0x37, 0x20), W(0x38, 0x38), W(0x3e, 0x00),
+	    W(0x7a, 0x25), W(0x3d, 0x01));
+static const struct tp_seq audio_old =
+	SEQ(W(0x17, 0x00), W(0x1b, 0x01), W(0x18, 0x10), W(0x19, 0x1f),
+	    W(0x1a, 0x15), W(0x37, 0x20), W(0x38, 0x38));
+
+static void tp_audio_init(const struct tp_chip *c)
+{
+	u8 page = tp_read(c, TP_PAGE);
+	int i;
+
+	/* the order of the 20 channels that can be recorded */
+	tp_write(c, TP_PAGE, PAGE_AUDIO);
+	for (i = 0; i < 20; i++)
+		tp_write(c, i, 0);
+	for (i = 0; i < 20; i++)
+		tp_write(c, i, i + 1);
+	msleep(20);
+
+	if (c->type & FAM_2827C) {
+		tp_run_seq(c, &audio_2827c);
+	} else if (c->type & FAM_2829) {
+		tp_run_seq(c, &audio_2829);
+	} else if (c->type & FAM_2831) {
+		tp_run_seq(c, &audio_2831);
+	} else {
+		tp_run_seq(c, &audio_old);
+		tp_write(c, 0x3e, c->type == TP2823 ? 0x06 : 0x00);
+		tp_write(c, 0x1d, 0x08);
+		msleep(100);
+		tp_write(c, 0x1d, 0x00);
+		tp_write(c, 0x3c, 0x3f);
+		msleep(200);
+		tp_write(c, 0x3c, 0x00);
+		tp_write(c, 0x3d, 0x01);
+	}
+	tp_write(c, TP_PAGE, page);
+}
+
+static const struct tp_seq reset_2829 =
+	SEQ(W(TP_PAGE, TP_CH_ALL), W(0x3b, 0x20), W(0x3d, 0xe0),
+	    W(0x3d, 0x60), W(0x3b, 0x25), W(TP_PAGE, PAGE_PLL),
+	    W(0x7a, 0x20), W(0x3c, 0x20), W(0x3c, 0x00), W(0x7a, 0x25),
+	    W(TP_PAGE, 0));
+static const struct tp_seq reset_2826 =
+	SEQ(W(0x44, 0x47), W(0x42, 0x0c), W(0x44, 0x07), W(0x42, 0x00));
+
+static void tp_pll_reset(const struct tp_chip *c)
+{
+	bool ddr = c->output >= DDR_2CH;
+	int i;
+
+	if (c->type & (TP2826 | TP2816 | FAM_2827C)) {
+		tp_write(c, 0x45, ddr ? 0xd4 : 0xc9);
+		for (i = 0; i < 6; i++) {
+			tp_run_seq(c, &reset_2826);
+			usleep_range(1000, 2000);
+			if (tp_read(c, 0x01) != 0x08)
+				break;
+		}
+	} else if (c->type & (FAM_2829 | FAM_2831)) {
+		if (c->type & FAM_2829)
+			tp_run_seq(c, &reset_2829);
+		else
+			tp_write(c, 0x42, 0x80);
+		tp_write(c, 0x44, ddr ? 0x07 : 0x17);
+		tp_write(c, 0x43, 0x12);
+		tp_write(c, 0x45, 0x09);
+	}
+}
+
+static void tp_soft_reset(const struct tp_chip *c)
+{
+	u8 v = tp_read(c, 0x44);
+
+	tp_write(c, 0x44, v | 0x40);
+	msleep(20);
+	tp_write(c, 0x44, v);
+}
+
+int tp_chip_detect(struct tp_chip *c)
+{
+	static const u16 ids[] = {	/* in the order of the bits in tp2830.h */
+		0x0201, 0x2200, 0x2300, 0x2301, 0x2400, 0x2600, 0x2610, 0x2618,
+		0x2601, 0x2619, 0x2611, 0x260c, 0x270c, 0x2800, 0x2900, 0x3000,
+		0x3100,
+	};
+	u8 maker;
+	int i;
+
+	tp_write(c, TP_PAGE, 0);
+	tp_write(c, 0x4d, 0x00);
+	tp_write(c, 0x4e, 0x00);
+	tp_soft_reset(c);
+	maker = tp_read(c, 0xfe);
+	c->id = tp_read(c, 0xff) << 8;
+	c->id |= tp_read(c, 0xfd);
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
+		if (maker == 0x28 && ids[i] == c->id) {
+			c->type = BIT(i);
+			return 0;
+		}
+	}
+	pr_err("tp2830: no known chip at I2C address 0x%02x (%02x %04x)\n",
+	       c->addr, maker, c->id);
+	return -ENODEV;
+}
+
+/* what the oldest chips need besides the sets of reset_seqs */
+static const struct tp_seq old_init[] = {
+	SEQ(W(0x02, 0xc8), W(0x07, 0xc0), W(0x0b, 0xc0), W(0x2b, 0x4a),
+	    W(0x2e, 0x60), W(0x30, 0x48), W(0x31, 0xbb), W(0x32, 0x2e),
+	    W(0x33, 0x90), W(0x23, 0x50), W(0x39, 0x42), W(0x3a, 0x01),
+	    W(0x4d, 0x0f), W(0x4e, 0xff),
+	    W(TP_PAGE, 1), W(0x50, 0x00), W(0x51, 0x00), W(0x52, 0x00),
+	    W(0x7f, 0x00), W(0x80, 0x00), W(0x81, 0x00),
+	    W(TP_PAGE, 0), W(0x50, 0x00), W(0x51, 0x0b), W(0x52, 0x0c),
+	    W(0x53, 0x19), W(0x54, 0x78), W(0x55, 0x21), W(0x7e, 0x0f),
+	    W(0x7f, 0x00), W(0x80, 0x07), W(0x81, 0x08), W(0x82, 0x04),
+	    W(0x83, 0x00), W(0x84, 0x00), W(0x85, 0x60), W(0x86, 0x10),
+	    W(0x87, 0x06), W(0x88, 0xbe), W(0x89, 0x39), W(0x8a, 0x27),
+	    W(0xb9, 0x0f)),
+	SEQ(W(0x22, 0x38), W(0x2e, 0x60), W(0x30, 0x48), W(0x31, 0xbb),
+	    W(0x32, 0x2e), W(0x33, 0x90), W(0x39, 0x00), W(0x3a, 0x01),
+	    W(0x3d, 0x08), W(0x4d, 0x03), W(0x4e, 0x33), W(0x02, 0xc8)),
+	SEQ(W(0x0b, 0x60), W(0x22, 0x34), W(0x23, 0x44), W(0x38, 0x40),
+	    W(0x02, 0xc8)),
+};
+
+static const struct tp_seq old_end =
+	SEQ(W(TP_PAGE, TP_CH_ALL), W(0x3b, 0x33), W(0x3b, 0x03),
+	    W(TP_PAGE, TP_CH_ALL), SET(0x06, 0x80));
+
+static void tp_init_old(struct tp_chip *c)
+{
+	u8 r26 = 0x04;
+
+	switch (c->type) {
+	case TP2802:
+		tp_run_seq(c, &old_init[0]);
+		break;
+	case TP2822:
+		tp_run_seq(c, &old_init[1]);
+		break;
+	case TP2823:
+		tp_run_seq(c, &old_init[2]);
+		break;
+	case TP2833:
+	case TP2834:
+		tp_reset_channel(c, TP_CH_ALL);
+		tp_write(c, 0x02, 0xc8);
+		break;
+	default:			/* FAM_2853C */
+		tp_output_old(c);
+		tp_update(c, 0xf5, 0, 0xf0);
+		tp_reset_channel(c, TP_CH_ALL);
+		tp_write(c, 0x02, 0xc8);
+	}
+
+	tp_set_mode(c, TP_CH_ALL, tp_first_mode, STD_TVI);
+
+	if (c->type == TP2802) {
+		tp_soft_reset(c);
+		tp_run_seq(c, &old_end);
+		return;
+	}
+	if (c->type != TP2822) {
+		if (c->type & (TP2823 | TP2834))
+			r26 = tp_first_mode == MODE_NTSC ? 0x11 : 0x01;
+		tp_write(c, 0x26, r26);
+		tp_write(c, 0x4d, c->type == TP2834 ? 0x0f : 0x03);
+		tp_write(c, 0x4e, c->type == TP2834 ? 0x0f :
+				  c->type == TP2823 ? 0x33 : 0x03);
+		if (!(c->type & (TP2823 | TP2834)))
+			tp_write(c, 0x4f, 0x01);
+	}
+	if (!(c->type & FAM_2853C))
+		tp_output_old(c);
+	tp_channel_id(c);
+	tp_ptz_defaults(c);
+	if (c->type == TP2822) {
+		tp_write(c, TP_PAGE, TP_CH_ALL);
+		tp_write(c, 0x3d, 0x00);
+	} else {
+		tp_audio_init(c);
+	}
+	if (!(c->type & FAM_2853C))
+		tp_run_seq(c, &old_end);
+}
+
+void tp_chip_init(struct tp_chip *c)
+{
+	tp_pll_reset(c);
+	tp_write(c, TP_PAGE, TP_CH_ALL);
+	if (!(c->type & FROM_2826)) {
+		tp_init_old(c);
+		return;
+	}
+	tp_reset_channel(c, TP_CH_ALL);
+	tp_output_new(c);
+	tp_write(c, 0x02, 0xc8);
+	tp_set_mode(c, TP_CH_ALL, tp_first_mode, STD_TVI);
+	tp_write(c, 0x26, 0x04);
+	if (c->type & FAM_2826)
+		tp_ptz_defaults(c);
+	else if (c->type & (TP2826C | FAM_2829))
+		tp_rx_init(c, 2);
+	else if (c->type == TP2827C)
+		tp_rx_init(c, 5);
+	tp_channel_id(c);
+	tp_audio_init(c);
+}
+
+/* ---- audio of all the chips ---- */
+
+/* Written to the first chip before anything else */
+void tp_audio_defaults(const struct tp_chip *c)
+{
+	static const u8 regs[] = {
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+		0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+		0x00, 0x00, 0x00, 0x00, 0x09, 0xb5, 0x83, 0x00,
+		0xa1, 0x1f, 0x15, 0x01, 0x08, 0x00, 0x04, 0x0f,
+		0x19, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x55, 0x55, 0x55, 0x20,
+		0x38, 0x88, 0x88, 0x08, 0x00, 0x01, 0x00, 0x00,
+		PAGE_AUDIO, 0x02, 0x80, 0x02, 0x80, 0x02, 0x80, 0x02,
+		0x80, 0x02, 0x80,
+	};
+	int i;
+
+	tp_write(c, TP_PAGE, PAGE_AUDIO);
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		tp_write(c, i, regs[i]);
+}
+
+/* Reset the audio of the chips until the last one's data get to the first */
+void tp_audio_cascade(void)
+{
+	const struct tp_chip *last = &tp_chips[tp_num_chips - 1];
+	int i, tries;
+	u8 sent, got;
+
+	if (tp_chips[0].type & (TP2802 | TP2822 | TP2826C | TP2827C |
+				FAM_2829 | FAM_2831))
+		return;
+
+	for (i = tp_num_chips; i--;)
+		tp_write(&tp_chips[i], TP_PAGE, PAGE_AUDIO);
+	tp_write(last, 0x47, 0x01);
+	msleep(200);
+	for (tries = 0; tries < 10; tries++) {
+		for (i = tp_num_chips; i--;)
+			tp_write(&tp_chips[i], 0x3d, 0x01);
+		msleep(200);
+		sent = tp_read(last, 0x5f);
+		got = tp_read(&tp_chips[0], 0x5e + tp_num_chips);
+		if (sent && got == sent)
+			break;
+	}
+	tp_write(last, 0x47, 0x00);
+}
