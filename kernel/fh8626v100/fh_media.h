@@ -11,11 +11,13 @@
 
 #include "fh_media_uapi.h"
 
+struct fh_bgm;
 struct fh_enc;
 struct fh_enc_ctx;
 struct fh_isp;
 struct fh_jpeg;
 struct fh_vpu;
+struct seq_file;
 
 struct fh_media {
 	struct device *dev;
@@ -24,6 +26,7 @@ struct fh_media {
 	struct fh_isp *isp;
 	struct fh_vpu *vpu;
 	struct fh_jpeg *jpeg;
+	struct fh_bgm *bgm;	/* NULL without one */
 	/* The buffers of every file */
 	struct mutex lock;
 	struct list_head bufs;
@@ -78,5 +81,18 @@ void fh_vpu_release(struct fh_media_file *file);
 int fh_vpu_resume(struct fh_vpu *vpu);
 void fh_vpu_suspend(struct fh_vpu *vpu);
 void fh_vpu_irq(struct fh_vpu *vpu, bool start, bool end);
+int fh_vpu_means(struct fh_vpu *vpu, u8 *dst, unsigned int width,
+		 unsigned int height);
+void fh_vpu_show(struct fh_vpu *vpu, struct seq_file *s);
+
+int fh_bgm_probe(struct fh_media *media, struct platform_device *pdev);
+void fh_bgm_remove(struct fh_media *media);
+long fh_bgm_ioctl(struct fh_media_file *file, unsigned int cmd,
+		  void __user *arg);
+void fh_bgm_release(struct fh_media_file *file);
+void fh_bgm_show(struct fh_bgm *bgm, struct seq_file *s);
+
+int fh_proc_probe(struct fh_media *media);
+void fh_proc_remove(struct fh_media *media);
 
 #endif

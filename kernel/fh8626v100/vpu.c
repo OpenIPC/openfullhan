@@ -13,6 +13,7 @@
 #include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
@@ -43,9 +44,23 @@
 #define VPU_STRIDE(c)		(0x9b4 + (c) * 0xc)
 #define VPU_SCALER(c, n)	(0x1600 + ((c) * 4 + (n)) * 0x200)
 
+/* The overlay in front of the channels, group 0 of the logo windows */
+#define VPU_ENABLE_OSD_OFF	BIT(0)
+#define VPU_OSD_CTRL		0x610
+#define VPU_OSD_CTRL_16BPP	(4 << 24)
+#define VPU_OSD_CTRL_ENABLE	BIT(30)
+#define VPU_OSD_FORMAT		0x614
+#define VPU_OSD_FORMAT_ALPHA	GENMASK(23, 16)
+#define VPU_OSD_FORMAT_1555	(2 << 24)
+#define VPU_OSD_FORMAT_GLOBAL	BIT(28)		/* use the alpha above */
+#define VPU_OSD_ADDR		0x618
+#define VPU_OSD_SIZE		0x61c
+#define VPU_OSD_POS		0x620
+
 #define VPU_MAX_WIDTH		1920
 #define VPU_MAX_HEIGHT		1088
 #define VPU_CLOSE_MS		1000
+#define VPU_OSD_MS		250
 
 /* The bits a channel is opened and closed with */
 static const struct {
@@ -84,6 +99,16 @@ struct vpu_channel {
 	u32 sequence;
 };
 
+struct vpu_osd {
+	struct fh_media_file *owner;
+	struct fh_vpu_osd cfg;
+	/* One is shown, the other written */
+	struct fh_media_mem *mem[2];
+	unsigned int cur;
+	/* The number of picture starts at the last change */
+	u32 since;
+};
+
 struct fh_vpu {
 	struct fh_media *media;
 	/* Configuration, and what must not change under a start or stop */
@@ -93,7 +118,9 @@ struct fh_vpu {
 	wait_queue_head_t wait;
 	unsigned int width, height;
 	bool running;
+	u32 starts;
 	struct vpu_channel ch[FH_VPU_CHANNELS];
+	struct vpu_osd osd;
 };
 
 static void __iomem *vpu_regs(struct fh_vpu *vpu)
@@ -196,6 +223,8 @@ void fh_vpu_irq(struct fh_vpu *vpu, bool start, bool end)
 		return;
 
 	spin_lock(&vpu->irqlock);
+	if (start)
+		WRITE_ONCE(vpu->starts, vpu->starts + 1);
 	for (c = 0; c < FH_VPU_CHANNELS; c++) {
 		if (vpu->ch[c].run == VPU_IDLE)
 			continue;
@@ -328,6 +357,233 @@ static void vpu_channel_free(struct fh_vpu *vpu, struct vpu_channel *ch)
 	ch->cut = false;
 }
 
+static void vpu_osd_enable(struct fh_vpu *vpu, bool on)
+{
+	void __iomem *reg = vpu_regs(vpu) + VPU_ENABLE;
+	unsigned long flags;
+	u32 val;
+
+	spin_lock_irqsave(&vpu->irqlock, flags);
+	val = readl(reg) & ~VPU_ENABLE_OSD_OFF;
+	writel(on ? val : val | VPU_ENABLE_OSD_OFF, reg);
+	spin_unlock_irqrestore(&vpu->irqlock, flags);
+}
+
+static unsigned int vpu_osd_stride(const struct fh_vpu_osd *cfg)
+{
+	return ALIGN(cfg->width * 2, 8);
+}
+
+static void vpu_osd_program(struct fh_vpu *vpu)
+{
+	const struct fh_vpu_osd *cfg = &vpu->osd.cfg;
+	void __iomem *regs = vpu_regs(vpu);
+	unsigned int x, y, w, h;
+
+	x = cfg->x * vpu->width / cfg->pic_width & ~1;
+	y = cfg->y * vpu->height / cfg->pic_height & ~1;
+	if (x >= vpu->width || y >= vpu->height)
+		return;
+	w = min(cfg->width, vpu->width - x);
+	h = min(cfg->height, vpu->height - y);
+
+	writel(vpu->osd.mem[vpu->osd.cur]->dma, regs + VPU_OSD_ADDR);
+	writel((w - 1) | (h - 1) << 16, regs + VPU_OSD_SIZE);
+	writel(x / 2 | (y / 2) << 16, regs + VPU_OSD_POS);
+	writel(FIELD_PREP(VPU_OSD_FORMAT_ALPHA, cfg->alpha) |
+	       VPU_OSD_FORMAT_1555 | VPU_OSD_FORMAT_GLOBAL,
+	       regs + VPU_OSD_FORMAT);
+	writel(vpu_osd_stride(cfg) | VPU_OSD_CTRL_16BPP | VPU_OSD_CTRL_ENABLE,
+	       regs + VPU_OSD_CTRL);
+	vpu_osd_enable(vpu, true);
+}
+
+/*
+ * What was shown before the last change is read until the second picture
+ * start after it. It is only read: without pictures there is no harm in
+ * going on.
+ */
+static void vpu_osd_wait(struct fh_vpu *vpu)
+{
+	if (vpu->running)
+		wait_event_timeout(vpu->wait, READ_ONCE(vpu->starts) -
+				   vpu->osd.since >= 2,
+				   msecs_to_jiffies(VPU_OSD_MS));
+}
+
+static void vpu_osd_off(struct fh_vpu *vpu)
+{
+	struct vpu_osd *osd = &vpu->osd;
+	int i;
+
+	if (!osd->owner)
+		return;
+
+	if (vpu->running) {
+		vpu_osd_enable(vpu, false);
+		writel(0, vpu_regs(vpu) + VPU_OSD_CTRL);
+		osd->since = READ_ONCE(vpu->starts);
+		vpu_osd_wait(vpu);
+	}
+	for (i = 0; i < ARRAY_SIZE(osd->mem); i++) {
+		if (!osd->mem[i])
+			continue;
+		osd->mem[i]->owner = NULL;
+		fh_media_put(osd->mem[i]);
+	}
+	memset(osd, 0, sizeof(*osd));
+}
+
+static int vpu_osd_alloc(struct fh_media_file *file, struct fh_vpu *vpu,
+			 const struct fh_vpu_osd *cfg)
+{
+	struct vpu_osd *osd = &vpu->osd;
+	struct fh_media_mem *mem;
+	int i;
+
+	osd->owner = file;
+	osd->since = READ_ONCE(vpu->starts) - 2;
+	for (i = 0; i < ARRAY_SIZE(osd->mem); i++) {
+		mem = fh_media_alloc(file, vpu_osd_stride(cfg) * cfg->height);
+		if (IS_ERR(mem))
+			return PTR_ERR(mem);
+		osd->mem[i] = mem;
+	}
+
+	return 0;
+}
+
+static int fh_vpu_osd(struct fh_media_file *file, void __user *arg)
+{
+	struct fh_vpu *vpu = file->media->vpu;
+	struct vpu_osd *osd = &vpu->osd;
+	const u8 __user *data;
+	struct fh_vpu_osd cfg;
+	unsigned int line;
+	bool same;
+	int ret;
+	u8 *dst;
+
+	if (copy_from_user(&cfg, arg, sizeof(cfg)))
+		return -EFAULT;
+	if (osd->owner && osd->owner != file)
+		return -EBUSY;
+	if (!cfg.width) {
+		vpu_osd_off(vpu);
+		return 0;
+	}
+	if (cfg.width > VPU_MAX_WIDTH || cfg.width % 2 || !cfg.height ||
+	    cfg.height > VPU_MAX_HEIGHT || cfg.x % 2 || cfg.y % 2 ||
+	    cfg.x >= cfg.pic_width || cfg.pic_width > SZ_8K ||
+	    cfg.y >= cfg.pic_height || cfg.pic_height > SZ_8K ||
+	    cfg.alpha > 255 || cfg.reserved)
+		return -EINVAL;
+
+	data = u64_to_user_ptr(cfg.data);
+	cfg.data = 0;
+	same = osd->owner && !memcmp(&cfg, &osd->cfg, sizeof(cfg));
+	if (!same) {
+		vpu_osd_off(vpu);
+		ret = vpu_osd_alloc(file, vpu, &cfg);
+		if (ret)
+			goto off;
+	}
+
+	vpu_osd_wait(vpu);
+	dst = osd->mem[!osd->cur]->cpu;
+	for (line = 0; line < cfg.height; line++) {
+		if (copy_from_user(dst + line * vpu_osd_stride(&cfg),
+				   data + line * cfg.width * 2,
+				   cfg.width * 2)) {
+			ret = -EFAULT;
+			goto off;
+		}
+	}
+
+	osd->cur = !osd->cur;
+	osd->cfg = cfg;
+	if (!vpu->running)
+		return 0;
+	if (same)
+		writel(osd->mem[osd->cur]->dma, vpu_regs(vpu) + VPU_OSD_ADDR);
+	else
+		vpu_osd_program(vpu);
+	osd->since = READ_ONCE(vpu->starts);
+
+	return 0;
+
+off:
+	vpu_osd_off(vpu);
+	return ret;
+}
+
+/* A plane of channel 0's block means; what the picture lacks is black */
+int fh_vpu_means(struct fh_vpu *vpu, u8 *dst, unsigned int width,
+		 unsigned int height)
+{
+	struct vpu_channel *ch = &vpu->ch[0];
+	unsigned int cols, rows, y;
+	int ret = -ENODATA;
+
+	mutex_lock(&vpu->lock);
+	if (vpu->running && ch->num && READ_ONCE(ch->sequence)) {
+		cols = min(width, ch->width / 8);
+		rows = min(height, ch->height / 8);
+		memset(dst, 0, width * height);
+		for (y = 0; y < rows; y++)
+			memcpy(dst + y * width,
+			       ch->mean->cpu + y * (ch->width / 8), cols);
+		ret = 0;
+	}
+	mutex_unlock(&vpu->lock);
+
+	return ret;
+}
+
+static int fh_vpu_mean(struct fh_vpu *vpu, void __user *arg)
+{
+	struct vpu_channel *ch = &vpu->ch[0];
+	struct fh_vpu_mean mean;
+
+	if (copy_from_user(&mean, arg, sizeof(mean)))
+		return -EFAULT;
+	if (!vpu->running || !ch->num || !READ_ONCE(ch->sequence))
+		return -ENODATA;
+
+	mean.width = ch->width / 8;
+	mean.height = ch->height / 8;
+	mean.sequence = READ_ONCE(ch->sequence);
+	if (mean.size < mean.width * mean.height)
+		return -ENOSPC;
+	if (copy_to_user(u64_to_user_ptr(mean.data), ch->mean->cpu,
+			 mean.width * mean.height))
+		return -EFAULT;
+
+	return copy_to_user(arg, &mean, sizeof(mean)) ? -EFAULT : 0;
+}
+
+void fh_vpu_show(struct fh_vpu *vpu, struct seq_file *s)
+{
+	const struct fh_vpu_osd *osd = &vpu->osd.cfg;
+	int c;
+
+	mutex_lock(&vpu->lock);
+	seq_printf(s, "input: %ux%u, %s, %u pictures\n", vpu->width,
+		   vpu->height, vpu->running ? "running" : "stopped",
+		   READ_ONCE(vpu->starts));
+	for (c = 0; c < FH_VPU_CHANNELS; c++)
+		if (vpu->ch[c].num)
+			seq_printf(s, "channel %d: %ux%u, %u buffers, %u pictures\n",
+				   c, vpu->ch[c].width, vpu->ch[c].height,
+				   vpu->ch[c].num,
+				   READ_ONCE(vpu->ch[c].sequence));
+	if (vpu->osd.owner)
+		seq_printf(s, "overlay: %ux%u at %u,%u of %ux%u\n",
+			   osd->width, osd->height, osd->x, osd->y,
+			   osd->pic_width, osd->pic_height);
+	mutex_unlock(&vpu->lock);
+}
+
 /* The registers all channels share, then the channels there are */
 int fh_vpu_resume(struct fh_vpu *vpu)
 {
@@ -362,6 +618,8 @@ int fh_vpu_resume(struct fh_vpu *vpu)
 	}
 	writel(readl(regs + 0x698) & ~BIT(0), regs + 0x698);
 	writel(100, regs + 0x9ec);
+	if (vpu->osd.owner)
+		vpu_osd_program(vpu);
 
 	for (c = 0; c < FH_VPU_CHANNELS; c++)
 		if (vpu->ch[c].num)
@@ -588,6 +846,12 @@ long fh_vpu_ioctl(struct fh_media_file *file, unsigned int cmd,
 	case FH_VPU_CHANNEL:
 		ret = fh_vpu_channel(file, arg);
 		break;
+	case FH_VPU_OSD:
+		ret = fh_vpu_osd(file, arg);
+		break;
+	case FH_VPU_MEAN:
+		ret = fh_vpu_mean(vpu, arg);
+		break;
 	default:
 		ret = -ENOTTY;
 	}
@@ -603,6 +867,8 @@ void fh_vpu_release(struct fh_media_file *file)
 	int c;
 
 	mutex_lock(&vpu->lock);
+	if (vpu->osd.owner == file)
+		vpu_osd_off(vpu);
 	for (c = 0; c < FH_VPU_CHANNELS; c++)
 		if (vpu->ch[c].owner == file)
 			mask |= BIT(c);

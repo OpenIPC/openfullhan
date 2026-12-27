@@ -124,6 +124,8 @@ static long fh_media_ioctl(struct file *filp, unsigned int cmd,
 	ret = fh_isp_ioctl(file, cmd, arg);
 	if (ret == -ENOTTY)
 		ret = fh_vpu_ioctl(file, cmd, arg);
+	if (ret == -ENOTTY)
+		ret = fh_bgm_ioctl(file, cmd, arg);
 	if (ret == -ENOTTY) {
 		mutex_lock(&file->lock);
 		ret = fh_enc_ioctl(file, cmd, arg);
@@ -212,6 +214,7 @@ static int fh_media_release(struct inode *inode, struct file *filp)
 
 	/* The image processor stops before the memory it writes goes */
 	fh_isp_release(file);
+	fh_bgm_release(file);
 	fh_vpu_release(file);
 	fh_enc_release(file);
 	fh_jpeg_release(file);
@@ -276,16 +279,28 @@ static int fh_media_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_vpu;
 
+	ret = fh_bgm_probe(media, pdev);
+	if (ret)
+		goto remove_isp;
+
+	ret = fh_proc_probe(media);
+	if (ret)
+		goto remove_bgm;
+
 	media->misc.minor = MISC_DYNAMIC_MINOR;
 	media->misc.name = "fh_media";
 	media->misc.fops = &fh_media_fops;
 	media->misc.parent = dev;
 	ret = misc_register(&media->misc);
 	if (ret)
-		goto remove_isp;
+		goto remove_proc;
 
 	return 0;
 
+remove_proc:
+	fh_proc_remove(media);
+remove_bgm:
+	fh_bgm_remove(media);
 remove_isp:
 	fh_isp_remove(media);
 remove_vpu:
@@ -304,6 +319,8 @@ static void fh_media_remove(struct platform_device *pdev)
 	struct fh_media *media = platform_get_drvdata(pdev);
 
 	misc_deregister(&media->misc);
+	fh_proc_remove(media);
+	fh_bgm_remove(media);
 	fh_isp_remove(media);
 	fh_vpu_remove(media);
 	fh_jpeg_remove(media);

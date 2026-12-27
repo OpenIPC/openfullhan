@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 ifneq ($(KERNELRELEASE),)
 obj-m := fh_media.o
-fh_media-y := core.o enc.o isp.o jpeg.o vpu.o
+fh_media-y := core.o bgm.o enc.o isp.o jpeg.o proc.o vpu.o
 else
 KDIR ?= /lib/modules/$(shell uname -r)/build
 
