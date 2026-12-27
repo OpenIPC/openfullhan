@@ -8,7 +8,7 @@ ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
 
 SENSORS := cv2003_mipi gc2053_mipi
 # With the interface of sensor.c
-TABLE_SENSORS := gc2083_mipi
+TABLE_SENSORS := gc2083_mipi sc2336_mipi
 
 all: $(SENSORS:%=lib%.so) $(TABLE_SENSORS:%=lib%.so)
 
