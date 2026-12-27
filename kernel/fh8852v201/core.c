@@ -23,6 +23,7 @@
 #define FH_DDR_ARC		SZ_1M
 
 #define FH_JPEG_BASE		0xe8300000
+#define FH_BGM_BASE		0xe8600000
 #define FH_CSI_WRAP_BASE	0xf1000000
 #define FH_CSI_BASE		0xf1100000
 #define FH_DPHY_BASE		0xf1700000
@@ -234,6 +235,8 @@ static long fh_media_ioctl(struct file *filp, unsigned int cmd,
 	ret = fh_isp_ioctl(file, cmd, arg);
 	if (ret == -ENOTTY)
 		ret = fh_vpu_ioctl(file, cmd, arg);
+	if (ret == -ENOTTY)
+		ret = fh_bgm_ioctl(file, cmd, arg);
 	if (ret == -ENOTTY) {
 		mutex_lock(&file->lock);
 		ret = fh_jpeg_ioctl(file, cmd, arg);
@@ -322,6 +325,7 @@ static int fh_media_release(struct inode *inode, struct file *filp)
 
 	/* The image processor stops before the memory it writes goes */
 	fh_isp_release(file);
+	fh_bgm_release(file);
 	fh_vpu_release(file);
 	fh_jpeg_release(file);
 	fh_enc_release(file);
@@ -374,9 +378,13 @@ static int fh_media_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_jpeg;
 
-	ret = fh_isp_probe(media, pdev);
+	ret = fh_bgm_probe(media, pdev);
 	if (ret)
 		goto remove_jpeg;
+
+	ret = fh_isp_probe(media, pdev);
+	if (ret)
+		goto remove_bgm;
 
 	ret = fh_arc_probe(media, pdev);
 	if (ret)
@@ -409,6 +417,8 @@ remove_enc:
 	fh_enc_remove(media);
 remove_isp:
 	fh_isp_remove(media);
+remove_bgm:
+	fh_bgm_remove(media);
 remove_jpeg:
 	fh_jpeg_remove(media);
 	return ret;
@@ -423,6 +433,7 @@ static int fh_media_remove(struct platform_device *pdev)
 	fh_arc_stop(media->arc);
 	fh_enc_remove(media);
 	fh_isp_remove(media);
+	fh_bgm_remove(media);
 	fh_jpeg_remove(media);
 
 	return 0;
@@ -444,6 +455,8 @@ static const struct resource fh_media_resources[] = {
 	DEFINE_RES_MEM_NAMED(FH_CSI_BASE, 0x200, "csi"),
 	DEFINE_RES_MEM_NAMED(FH_DPHY_BASE, 0x200, "dphy"),
 	DEFINE_RES_IRQ_NAMED(ISPP_IRQ, "isp"),
+	DEFINE_RES_MEM_NAMED(FH_BGM_BASE, 0x6800, "bgm"),
+	DEFINE_RES_IRQ_NAMED(BGM_IRQ, "bgm"),
 	DEFINE_RES_MEM_NAMED(FH_JPEG_BASE, 0x600, "jpeg"),
 	DEFINE_RES_IRQ_NAMED(JPEG_IRQ, "jpeg"),
 	DEFINE_RES_MEM_NAMED(FH_VEU_BASE, 0x100, "veu"),

@@ -75,6 +75,8 @@
 #define VPU_MAX_HEIGHT		1296
 #define VPU_MIN_SIZE		64
 #define VPU_BLOCK		8
+/* Of luma means: one written, the others the last pictures' */
+#define VPU_MEAN_PLANES		4
 /* Over the input, and over each channel */
 #define VPU_OSDS		(1 + VPU_CHANNELS)
 #define VPU_OSD_PICTURES	2
@@ -132,7 +134,9 @@ struct fh_vpu {
 	struct vpu_osd osd[VPU_OSDS];
 	/* Block means and differences, written whether read or not */
 	struct fh_media_mem *stats;
-	unsigned int stats_stride, stats_rows;
+	unsigned int stats_stride, stats_rows, stats_plane;
+	/* The one being written */
+	unsigned int mean;
 };
 
 static void vpu_write(struct fh_vpu *vpu, u32 val, unsigned int reg)
@@ -179,6 +183,13 @@ static int vpu_pick(struct vpu_channel *ch)
 	return best < 0 ? ch->cur : best;
 }
 
+/* Of the picture before so many */
+static u32 vpu_mean_addr(struct fh_vpu *vpu, unsigned int before)
+{
+	return vpu->stats->dma + vpu->stats_plane *
+	       ((vpu->mean + VPU_MEAN_PLANES - before) % VPU_MEAN_PLANES);
+}
+
 /* The addresses written now are those of the next picture */
 void fh_vpu_picture_end(struct fh_vpu *vpu)
 {
@@ -186,6 +197,10 @@ void fh_vpu_picture_end(struct fh_vpu *vpu)
 
 	spin_lock(&vpu->irqlock);
 	WRITE_ONCE(vpu->ends, vpu->ends + 1);
+	if (vpu->running) {
+		vpu->mean = (vpu->mean + 1) % VPU_MEAN_PLANES;
+		vpu_write(vpu, vpu_mean_addr(vpu, 0), VPU_MEAN_Y_ADDR);
+	}
 	for (c = 0; c < VPU_CHANNELS; c++) {
 		struct vpu_channel *ch = &vpu->ch[c];
 		int done = ch->cur, next;
@@ -203,6 +218,30 @@ void fh_vpu_picture_end(struct fh_vpu *vpu)
 	}
 	spin_unlock(&vpu->irqlock);
 	wake_up_all(&vpu->wait);
+	fh_bgm_picture_end(vpu->media->bgm);
+}
+
+/* The means of the last pictures; the older one's are the last's own at first */
+int fh_vpu_means(struct fh_vpu *vpu, struct fh_vpu_means *means)
+{
+	unsigned int pictures, i;
+	unsigned long flags;
+	int ret = -ENODATA;
+
+	spin_lock_irqsave(&vpu->irqlock, flags);
+	pictures = vpu->ends - vpu->begin;
+	if (vpu->running && pictures) {
+		means->width = vpu->stats_stride;
+		means->height = vpu->stats_rows;
+		means->size = vpu->stats_plane;
+		for (i = 0; i < ARRAY_SIZE(means->dma); i++)
+			means->dma[i] = vpu_mean_addr(vpu, min(i + 1, pictures));
+		means->cpu = vpu->stats->cpu + (means->dma[0] - vpu->stats->dma);
+		ret = 0;
+	}
+	spin_unlock_irqrestore(&vpu->irqlock, flags);
+
+	return ret;
 }
 
 static void vpu_geometry(struct fh_vpu *vpu, unsigned int c,
@@ -390,15 +429,18 @@ off:
 
 static int fh_vpu_mean(struct fh_vpu *vpu, void __user *arg)
 {
-	u8 __user *data;
+	struct fh_vpu_means means;
 	struct fh_vpu_mean mean;
+	u8 __user *data;
 	unsigned int y;
+	int ret;
 
 	if (copy_from_user(&mean, arg, sizeof(mean)))
 		return -EFAULT;
 	mean.sequence = READ_ONCE(vpu->ends) - vpu->begin;
-	if (!vpu->running || !mean.sequence)
-		return -ENODATA;
+	ret = fh_vpu_means(vpu, &means);
+	if (ret)
+		return ret;
 
 	mean.width = vpu->width / VPU_BLOCK;
 	mean.height = vpu->height / VPU_BLOCK;
@@ -407,7 +449,7 @@ static int fh_vpu_mean(struct fh_vpu *vpu, void __user *arg)
 	data = u64_to_user_ptr(mean.data);
 	for (y = 0; y < mean.height; y++)
 		if (copy_to_user(data + y * mean.width,
-				 vpu->stats->cpu + y * vpu->stats_stride,
+				 means.cpu + y * means.width,
 				 mean.width))
 			return -EFAULT;
 
@@ -569,14 +611,15 @@ int fh_vpu_resume(struct fh_vpu *vpu)
 
 	vpu_osd_program(vpu, 0);
 
-	stats = vpu->stats->dma;
-	plane = ALIGN(vpu->stats_stride * vpu->stats_rows, SZ_1K);
+	plane = vpu->stats_plane;
+	stats = vpu->stats->dma + plane * VPU_MEAN_PLANES;
 	vpu_write(vpu, VPU_MEAN_MODE_8, VPU_MEAN_MODE);
-	vpu_write(vpu, stats, VPU_MEAN_Y_ADDR);
+	vpu->mean = 0;
+	vpu_write(vpu, vpu_mean_addr(vpu, 0), VPU_MEAN_Y_ADDR);
 	vpu_write(vpu, vpu->stats_stride << 16, VPU_MEAN_Y_STRIDE);
-	vpu_write(vpu, stats + plane, VPU_MEAN_C_ADDR);
+	vpu_write(vpu, stats, VPU_MEAN_C_ADDR);
 	vpu_write(vpu, vpu->stats_stride * 2 << 16, VPU_MEAN_C_STRIDE);
-	vpu_write(vpu, stats + plane * 3, VPU_SAD_ADDR);
+	vpu_write(vpu, stats + plane * 2, VPU_SAD_ADDR);
 	vpu_write(vpu, vpu->stats_stride, VPU_SAD_STRIDE);
 	vpu->begin = READ_ONCE(vpu->ends);
 	vpu->prepared = false;
@@ -612,7 +655,7 @@ static int fh_vpu_input(struct fh_media_file *file, void __user *arg)
 	struct fh_vpu *vpu = file->media->vpu;
 	struct fh_vpu_input in;
 	struct fh_media_mem *mem;
-	unsigned int stride, rows;
+	unsigned int stride, rows, plane;
 	int ret;
 
 	if (copy_from_user(&in, arg, sizeof(in)))
@@ -628,16 +671,20 @@ static int fh_vpu_input(struct fh_media_file *file, void __user *arg)
 		return -EBUSY;
 
 	stride = ALIGN(in.width / VPU_BLOCK, 8);
-	rows = DIV_ROUND_UP(in.height, VPU_BLOCK);
+	/* The background model takes an even number */
+	rows = DIV_ROUND_UP(in.height, 2 * VPU_BLOCK) * 2;
+	plane = ALIGN(stride * rows, SZ_1K);
 	if (stride != vpu->stats_stride || rows != vpu->stats_rows) {
 		/* Luma, chroma twice that, and the differences */
-		mem = fh_media_alloc(file, ALIGN(stride * rows, SZ_1K) * 4);
+		mem = fh_media_alloc(file, plane * (VPU_MEAN_PLANES + 3));
 		if (IS_ERR(mem))
 			return PTR_ERR(mem);
 		vpu_stats_free(vpu);
 		vpu->stats = mem;
 		vpu->stats_stride = stride;
 		vpu->stats_rows = rows;
+		vpu->stats_plane = plane;
+		memset(mem->cpu, 0, mem->size);
 		vpu->owner = file;
 	}
 	vpu->width = in.width;

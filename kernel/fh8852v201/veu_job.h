@@ -40,6 +40,10 @@ struct veu_layout {
 	u32 texture_size;
 	u32 roi_size;
 	u32 sad_size;
+
+	/* A smart sequence's IDR picture */
+	u32 kept;
+	u32 kept_chroma;
 };
 
 struct veu_picture {
@@ -65,9 +69,12 @@ struct veu_picture {
 	u32 header_units;	/* of 16 bytes, before the slice */
 	u32 coefficients;	/* H.264: 1 MiB between the two stages */
 	u32 sram_cpu;
+
+	bool smart;		/* the IDR picture is kept, and referred to */
+	bool key;		/* smart: by this one, to nothing else */
 };
 
-void veu_layout(struct veu_layout *l, u32 width, u32 height);
+void veu_layout(struct veu_layout *l, u32 width, u32 height, bool smart);
 u32 veu_ring_next(const struct veu_picture *p);
 void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p);
 void veu_ctu_message(u32 *m, const struct veu_layout *l,

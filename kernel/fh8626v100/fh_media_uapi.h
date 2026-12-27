@@ -57,6 +57,12 @@ struct fh_enc_frame {
 #define FH_VEU_H265		(1 << 0)
 #define FH_VEU_CABAC		(1 << 1)	/* H.264 */
 #define FH_VEU_8X8		(1 << 2)	/* H.264, with CABAC */
+/*
+ * The IDR picture stays a long-term reference, and the blocks the background
+ * model takes for background get a coarser QP. The parameter sets have to
+ * allow two references: max_num_ref_frames, or long-term pictures.
+ */
+#define FH_VEU_SMART		(1 << 3)
 
 struct fh_veu_config {
 	__u32 width;
@@ -71,12 +77,17 @@ struct fh_veu_config {
  * and pic_order_cnt_lsb of 16 bits, one reference, no parameter set but the
  * first. An IDR picture brings the parameter sets, start codes included. The
  * stream buffer holds them, then zeros, then the slice.
+ *
+ * A key picture, of FH_VEU_SMART, refers to the IDR picture alone.
  */
+#define FH_VEU_IDR		1
+#define FH_VEU_KEY		2
+
 struct fh_veu_frame {
 	__u32 luma;		/* 1 KiB aligned */
 	__u32 chroma;		/* CbCr interleaved */
 	__u32 stride;		/* a multiple of 16 */
-	__u8 idr;
+	__u8 idr;		/* FH_VEU_IDR, FH_VEU_KEY or 0 */
 	__u8 qp;
 	__u16 header_len;
 	__u8 header[128];
@@ -230,6 +241,14 @@ struct fh_bgm_result {
 	__u64 data;		/* pointer: 1 for a block in the foreground */
 };
 
+/* FH8852V201: -ENODATA without a result of the last half a second */
+struct fh_bgm_state {
+	__u32 pictures;		/* since the start */
+	__u32 foreground;	/* blocks */
+	__u32 changed;		/* blocks, against the last picture */
+	__u32 background;	/* counts the pictures taken for background */
+};
+
 #define FH_MEDIA_ALLOC		_IOWR('F', 0x00, struct fh_media_buf)
 #define FH_ENC_CONFIG		_IOWR('F', 0x10, struct fh_enc_config)
 #define FH_ENC_PICTURE		_IOWR('F', 0x11, struct fh_enc_frame)
@@ -267,5 +286,6 @@ struct fh_bgm_result {
 #define FH_VPU_MEAN		_IOWR('F', 0x35, struct fh_vpu_mean)
 #define FH_BGM_CONFIG		_IOW('F', 0x38, struct fh_bgm_config)
 #define FH_BGM_RESULT		_IOWR('F', 0x39, struct fh_bgm_result)
+#define FH_BGM_STATE		_IOR('F', 0x3a, struct fh_bgm_state)
 
 #endif

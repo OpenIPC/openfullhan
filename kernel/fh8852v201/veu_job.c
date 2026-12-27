@@ -19,7 +19,7 @@
 /* From here on H.265's P pictures use the lambdas of its I pictures */
 #define VEU_QP_FLAT		40
 
-void veu_layout(struct veu_layout *l, u32 width, u32 height)
+void veu_layout(struct veu_layout *l, u32 width, u32 height, bool smart)
 {
 	u32 blocks32 = DIV_ROUND_UP(width, 32) * DIV_ROUND_UP(height, 32);
 	u32 blocks8 = DIV_ROUND_UP(height, 32) * 4;
@@ -49,14 +49,30 @@ void veu_layout(struct veu_layout *l, u32 width, u32 height)
 	l->sad_count = pos;
 	pos += ALIGN(l->sad_size, 1024);
 	l->sad_area = pos;
-	l->size = pos + ALIGN(l->sad_size, 1024);
+	pos += ALIGN(l->sad_size, 1024);
+	l->kept = pos;
+	l->kept_chroma = pos;
+	if (smart) {
+		l->kept_chroma += ALIGN(width * height, 1024);
+		pos = l->kept_chroma + ALIGN(width * height / 2, 1024);
+	}
+	l->size = pos;
+}
+
+/* The kept picture is what a key picture and the one after it refer to */
+static bool veu_from_kept(const struct veu_picture *p)
+{
+	return p->smart && (p->idr || p->key || p->number == 1);
 }
 
 u32 veu_ring_next(const struct veu_picture *p)
 {
 	u32 rows = p->height / 16 + VEU_RING_LEAD;
 
-	return ((p->idr ? 0 : p->ring) + rows - VEU_RING_LEAD) % rows;
+	if (p->idr || veu_from_kept(p))
+		return rows - VEU_RING_LEAD;
+
+	return (p->ring + rows - VEU_RING_LEAD) % rows;
 }
 
 static void veu_job_h264(u32 *f, const struct veu_picture *p)
@@ -86,6 +102,15 @@ static void veu_job_h264(u32 *f, const struct veu_picture *p)
 		F(0x144) = p->number * 2;
 		F(0x148) = (p->number - 1) * 2;
 		F(0x384) = (p->number & 0xffff) | p->number << 17;
+	}
+
+	/* An IDR picture that is a long-term reference, one of two to choose */
+	if (p->smart)
+		F(0x388) |= p->idr ? 0x200 : 0x201;
+	if (p->key) {
+		F(0x148) = 0;
+		F(0x270) = 0x9;
+		F(0x388) |= 0x10;
 	}
 }
 
@@ -147,6 +172,19 @@ static void veu_job_h265(u32 *f, const struct veu_picture *p)
 		F(0x3a4) = 0x00ff1032;
 		F(0x3ac) = 0x101;
 	}
+
+	if (!p->smart)
+		return;
+	F(0x070) = 0x0007014c;
+	if (!p->first)
+		F(0x3a4) = 0x00ff1433;
+	if (p->key) {
+		F(0x148) = 0;
+		F(0x384) = 0x300;
+		F(0x3ac) = 0x1110;
+	} else if (p->number > 1) {
+		F(0x3ac) = 0x111;
+	}
 }
 
 void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p)
@@ -157,6 +195,8 @@ void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p)
 	u32 room = p->stream_size / 16 - p->header_units;
 	u32 luma = KIB(p->refs);
 	u32 chroma = KIB(p->refs + l->chroma);
+	u32 kept = KIB(p->refs + l->kept);
+	u32 kept_chroma = KIB(p->refs + l->kept_chroma);
 	u32 step = (64 - p->qp) & 0x3f;
 	int i;
 
@@ -219,6 +259,24 @@ void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p)
 	F(0x26c) = 0x28f5;
 	F(0x278) = 0x80;
 
+	if (p->smart) {
+		if (veu_from_kept(p)) {
+			F(0x180) = kept;
+			F(0x184) = kept_chroma;
+			F(0x188) = p->height / 16 - 1;
+		}
+		F(0x198) = kept;
+		F(0x19c) = kept_chroma;
+		F(0x1a0) = p->height / 16 - 1;
+		if (p->idr) {
+			F(0x1b0) = kept;
+			F(0x1b4) = kept_chroma;
+			F(0x1b8) = p->height / 16 - 1;
+		}
+		if (p->key)
+			F(0x214) = 0x100000;
+	}
+
 	if (p->idr) {
 		F(0x044) = 0xff0;
 		F(0x054) = p->first ? 0xff : 0x2ff;
@@ -277,6 +335,7 @@ void veu_ctu_message(u32 *m, const struct veu_layout *l,
 	veu_message_mem(m + 46, p, l->confidence[cur], l->confidence_size);
 	veu_message_mem(m + 50, p, l->confidence[ref], l->confidence_size);
 	veu_message_mem(m + 54, p, l->roi, l->roi_size);
+	m[59] = p->smart && !p->idr;
 	m[61] = 1;
 	m[62] = 1;
 	m[63] = p->h265;
@@ -296,7 +355,7 @@ void veu_ctu_message(u32 *m, const struct veu_layout *l,
 	m[79] = 0x20202020;
 	m[80] = 0x20202020;
 
-	if (!p->idr) {
+	if (!p->idr && !p->key) {
 		for (i = 0; i < 4; i++)
 			wave[i] = p->h265 ? veu_wave(2 * (n + i / 2)) :
 					    veu_wave(n + i);

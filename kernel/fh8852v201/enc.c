@@ -63,6 +63,7 @@
 
 struct fh_enc {
 	struct device *dev;
+	struct fh_media *media;
 	struct fh_arc *arc;
 	void __iomem *regs;
 	void __iomem *lambdas;
@@ -175,8 +176,13 @@ static int fh_enc_prepare(struct fh_enc *enc, struct fh_enc_ctx *ctx)
 	int i, ret;
 
 	veu_job(enc->mem->cpu + ENC_MEM_JOB, l, p);
-	memset(ctx->refs->cpu + l->confidence[cur], VEU_NO_CONFIDENCE,
-	       l->confidence_size);
+	if (!p->smart || fh_bgm_confidence(enc->media->bgm,
+					   ctx->refs->cpu + l->confidence[cur],
+					   DIV_ROUND_UP(p->width, 32) * 2,
+					   DIV_ROUND_UP(p->width, 32) * 2,
+					   p->height / 16))
+		memset(ctx->refs->cpu + l->confidence[cur], VEU_NO_CONFIDENCE,
+		       l->confidence_size);
 	memset(ctx->refs->cpu + l->texture[cur], VEU_NO_TEXTURE,
 	       l->texture_size);
 	wmb();
@@ -311,7 +317,7 @@ static int fh_enc_config(struct fh_media_file *file, void __user *arg)
 	    cfg.height < VEU_MIN_SIZE || cfg.height > VEU_MAX_HEIGHT ||
 	    cfg.stream_size < SZ_4K || cfg.stream_size > SZ_4M)
 		return -EINVAL;
-	switch (cfg.flags) {
+	switch (cfg.flags & ~FH_VEU_SMART) {
 	case FH_VEU_H265:
 	case FH_VEU_CABAC:
 	case FH_VEU_CABAC | FH_VEU_8X8:
@@ -335,8 +341,9 @@ static int fh_enc_config(struct fh_media_file *file, void __user *arg)
 	p->h265 = cfg.flags & FH_VEU_H265;
 	p->cabac = cfg.flags & FH_VEU_CABAC;
 	p->transform_8x8 = cfg.flags & FH_VEU_8X8;
+	p->smart = cfg.flags & FH_VEU_SMART;
 	p->first = true;
-	veu_layout(&ctx->layout, p->width, p->height);
+	veu_layout(&ctx->layout, p->width, p->height, p->smart);
 
 	ctx->refs = fh_media_alloc(file, ctx->layout.size);
 	ctx->stream = fh_media_alloc(file, cfg.stream_size);
@@ -345,7 +352,7 @@ static int fh_enc_config(struct fh_media_file *file, void __user *arg)
 		return -ENOMEM;
 	}
 	memset(ctx->refs->cpu + ctx->layout.ctu, 0,
-	       ctx->layout.size - ctx->layout.ctu);
+	       ctx->layout.kept - ctx->layout.ctu);
 	p->refs = ctx->refs->dma;
 	p->refs_cpu = (u32)(uintptr_t)ctx->refs->cpu;
 	p->stream = ctx->stream->dma;
@@ -381,7 +388,8 @@ static int fh_enc_picture(struct fh_media_file *file, void __user *arg)
 
 	p = &ctx->pic;
 	if (frame.qp > 51 || frame.header_len > sizeof(frame.header) ||
-	    !frame.header_len == !!frame.idr ||
+	    !frame.header_len == (frame.idr == FH_VEU_IDR) ||
+	    frame.idr > (p->smart ? FH_VEU_KEY : FH_VEU_IDR) ||
 	    !IS_ALIGNED(frame.luma | frame.chroma, SZ_1K) ||
 	    !IS_ALIGNED(frame.stride, 16) || frame.stride < p->width ||
 	    frame.stride > 2 * VEU_MAX_WIDTH)
@@ -393,7 +401,8 @@ static int fh_enc_picture(struct fh_media_file *file, void __user *arg)
 	if (ret)
 		return ret;
 
-	p->idr = frame.idr;
+	p->idr = frame.idr == FH_VEU_IDR;
+	p->key = frame.idr == FH_VEU_KEY;
 	p->qp = frame.qp;
 	p->luma = frame.luma;
 	p->chroma = frame.chroma;
@@ -485,6 +494,7 @@ int fh_enc_probe(struct fh_media *media, struct platform_device *pdev)
 		return -ENOMEM;
 
 	enc->dev = dev;
+	enc->media = media;
 	enc->arc = media->arc;
 	mutex_init(&enc->lock);
 	init_completion(&enc->done);
