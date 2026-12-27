@@ -184,6 +184,8 @@ struct fh_vpu_frame {
  * in a picture of pic_width x pic_height, stretched over the input; the
  * bitmap is not stretched. No width turns it off. It is copied: a change to
  * the bitmap alone shows from one picture to the next.
+ *
+ * FH8852V201: one more for each channel, over that channel alone.
  */
 struct fh_vpu_osd {
 	__u32 width;		/* even, as x and y are */
@@ -193,16 +195,19 @@ struct fh_vpu_osd {
 	__u32 pic_width;
 	__u32 pic_height;
 	__u32 alpha;		/* 0-255 */
-	__u32 reserved;
+	__u32 channel;		/* 0: the input, else the channel + 1 */
 	__u64 data;		/* pointer */
 };
 
-/* The mean luma of channel 0's 8x8 blocks, a byte each, as it is now */
+/*
+ * The mean luma of 8x8 blocks, a byte each, as it is now: of channel 0, on
+ * FH8852V201 of the input
+ */
 struct fh_vpu_mean {
 	__u32 size;		/* of the memory at data */
 	__u32 width;		/* out: in blocks */
 	__u32 height;		/* out */
-	__u32 sequence;		/* out: channel 0's */
+	__u32 sequence;		/* out: counts the pictures */
 	__u64 data;		/* pointer */
 };
 

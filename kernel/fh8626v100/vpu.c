@@ -476,7 +476,7 @@ static int fh_vpu_osd(struct fh_media_file *file, void __user *arg)
 	    cfg.height > VPU_MAX_HEIGHT || cfg.x % 2 || cfg.y % 2 ||
 	    cfg.x >= cfg.pic_width || cfg.pic_width > SZ_8K ||
 	    cfg.y >= cfg.pic_height || cfg.pic_height > SZ_8K ||
-	    cfg.alpha > 255 || cfg.reserved)
+	    cfg.alpha > 255 || cfg.channel)
 		return -EINVAL;
 
 	data = u64_to_user_ptr(cfg.data);
