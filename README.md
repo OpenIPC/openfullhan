@@ -209,6 +209,7 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `vou` | video output: HDMI/VGA, CVBS, the GUI layers and write-back (`/dev/vo`) | `libmpi` shows pictures from an application, from the decoder and from bound modules: the same screens as with Molchip's `vou.ko` where both show something. Filling a channel, and layers drawn into one picture (always so for NTSC), use the drawing engine of `vppu` |
 | `vppu` | picture scaler and 2D graphics, `vgs` and `tde` (`/dev/vppu`) | `libmpi` scales, crops and converts pictures, takes decoded H.264 and H.265 video from `vdu`, and does `tde` drawing: the same pictures as with Molchip's `vppu.ko`, also over 2100 random calls, except where Molchip's fails or takes RGBA8888 and BGRA8888 for 2 bytes a pixel. Decoder, scaler and display bound together show the same screen as Molchip's three modules |
 | `vpu` | video post-processor, `FY_MPI_VPSS_*` (`/dev/vpu`) | `libmpi` scales, crops, converts, masks and overlays pictures from an application and decoded H.264 and H.265 video, and passes them to bound groups and to `vou`: the same pictures as with Molchip's `vpu.ko`, except where Molchip's has bugs. qemu-bench does not model noise reduction, deinterlacing, picture controls, histogram, scaler filters and slice compression: there only the register values were compared |
+| `fyfb` | frame buffers for the GUI layers and cursors, `/dev/fb0` to `fb3` | an application draws in ARGB1555, 4444 and 8888, pans, moves and blends the layers over video, with colour key, compression and `tde` scaling: the same screens as with Molchip's `fyfb.ko` where both show something. Molchip's sometimes loses the first picture of a layer. Needs `CONFIG_FB=y` and `CONFIG_FRAMEBUFFER_CONSOLE` off; without `CONFIG_FB` it is not built |
 | `jpeg` | JPEG encoder and decoder (`/dev/jpeg`) | `libmpi` encodes and decodes: the same files and pictures as with Molchip's `jpeg.ko`, and the same results over 3500 random calls. When the stream buffer wraps, Molchip's can overwrite a file the user still holds; this one does not |
 | `vdu` | Wave5 video decoder (`/dev/vdu`) | `libmpi` decodes H.264 and H.265, one to four channels: the same frames as with Molchip's `vdu.ko`, bit for bit those of a software decoder; streams with B-frames lose some frames with both |
 | `viu` | video input (`/dev/vi`) | same results as Molchip's `viu.ko` through `libmpi` and over 2378 random calls, except where Molchip's has bugs or this one checks more. qemu-bench has no video input: a test module wrote the frames and raised the interrupts, so no real picture has gone through it |
@@ -225,10 +226,11 @@ The goal is Molchip's MPP interface, so that `libmpi` runs unchanged. `fybase`,
 without source; the scaler filters and default settings of `vpu` are from
 Molchip's GPL `vpu.ko`. `libmpi` decodes video with `mmz`, `fy_media`, `fybase`,
 `sys` and `vdu`, scales it and draws with `vppu` and `vpu`, shows it with `vou`,
-does JPEG with `jpeg`, and sets up and reads video input with `viu`. `tp28xx-ad`
-has none of the interface of Molchip's `tp2830.ko`, which finds the format of
-the cameras. The rest of it does not run yet: `media_process`, the `veu` encoder
-and others are still to be written.
+does JPEG with `jpeg`, and sets up and reads video input with `viu`. `fyfb`
+gives applications frame buffers on top of the video. `tp28xx-ad` has none of
+the interface of Molchip's `tp2830.ko`, which finds the format of the cameras.
+The rest of it does not run yet: `media_process`, the `veu` encoder and others
+are still to be written.
 
 ```sh
 make -C <linux 7.3 build> M=$PWD/kernel/fy01 ARCH=arm CROSS_COMPILE=arm-linux- modules
