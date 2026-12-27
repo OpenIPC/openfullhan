@@ -212,6 +212,7 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `fyfb` | frame buffers for the GUI layers and cursors, `/dev/fb0` to `fb3` | an application draws in ARGB1555, 4444 and 8888, pans, moves and blends the layers over video, with colour key, compression and `tde` scaling: the same screens as with Molchip's `fyfb.ko` where both show something. Molchip's sometimes loses the first picture of a layer. Needs `CONFIG_FB=y` and `CONFIG_FRAMEBUFFER_CONSOLE` off; without `CONFIG_FB` it is not built |
 | `jpeg` | JPEG encoder and decoder (`/dev/jpeg`) | `libmpi` encodes and decodes: the same files and pictures as with Molchip's `jpeg.ko`, and the same results over 3500 random calls. When the stream buffer wraps, Molchip's can overwrite a file the user still holds; this one does not |
 | `vdu` | Wave5 video decoder (`/dev/vdu`) | `libmpi` decodes H.264 and H.265, one to four channels: the same frames as with Molchip's `vdu.ko`, bit for bit those of a software decoder; streams with B-frames lose some frames with both |
+| `veu` | H.264 and H.265 encoder with rate control (`/dev/hhe`), in the place of Molchip's `media_process`, `fh_rc` and `veu` | `libmpi` encodes pictures from an application and from bound modules, seven channels at once: the same commands and parameter sets as with Molchip's modules, apart from the fixes in the commit message, and a software decoder and `vdu` read the streams. The rate control is a new one. Smart encoding was tried with a stand-in for the background model. The model does not run the block's firmware |
 | `viu` | video input (`/dev/vi`) | same results as Molchip's `viu.ko` through `libmpi` and over 2378 random calls, except where Molchip's has bugs or this one checks more. qemu-bench has no video input: a test module wrote the frames and raised the interrupts, so no real picture has gone through it |
 | `i2s` | sound: AI, AO, AENC and ADEC (`/dev/i2s-0` to `-3`) | `libmpi` records, plays, encodes and decodes: the same samples as with Molchip's `i2s.ko`, and the same results over 1800 random calls. It programs the sound's channels of the DMA controller itself: Linux 7.3 has no driver for it |
 | `acw` | external audio codec NAU88C10 (`/dev/acw`, `project=nau88c10`), or none (`project=none`) | the same register writes as Molchip's `acw.ko` for each call, into a made-up I2C chip of a test module; not tried with a real codec |
@@ -233,7 +234,11 @@ Molchip's GPL `vpu.ko`. `libmpi` decodes video with `mmz`, `fy_media`, `fybase`,
 does JPEG with `jpeg`, sets up and reads video input with `viu`, and records and
 plays sound with `i2s`. `fyfb` gives applications frame buffers on top of the
 video, `tp2830` finds the formats of the cameras. The rest of it does not run
-yet: the `veu` encoder and its background model are still to be written.
+yet: the background model for smart encoding is still to be written.
+
+`veu` needs the firmware of the encoder block, `fullhan/fy01-veu.bin`. It is not
+in this repository; `kernel/fy01/veu/extract-firmware.sh` takes it from the
+`veu.ko` of the SDK and checks its hash.
 
 ```sh
 make -C <linux 7.3 build> M=$PWD/kernel/fy01 ARCH=arm CROSS_COMPILE=arm-linux- modules
