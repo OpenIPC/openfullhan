@@ -353,7 +353,7 @@ struct fymedia_driver *fymedia_driver_register(const char *name,
 	if( (name == NULL)||(owner == NULL) /*||(ops == NULL)*/)
 		return ERR_PTR(-EINVAL);
 
-	pdrv = kzalloc(sizeof(struct fymedia_driver) + strlen(name), GFP_KERNEL);
+	pdrv = kzalloc(sizeof(struct fymedia_driver) + strlen(name) + 1, GFP_KERNEL);
 	if (!pdrv) 
         return ERR_PTR(-ENOMEM);
 	
