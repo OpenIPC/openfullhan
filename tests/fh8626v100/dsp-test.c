@@ -22,7 +22,7 @@
 #include "dsp/fh_venc_mpi.h"
 #include "dsp/fh_vpu_mpi.h"
 #include "fh_media_uapi.h"
-#include "gc1054-regs.h"
+#include "../../libraries/sensor/fh8626v100/gc1054-regs.h"
 
 #define CHECK(call) do {						\
 	int ret_ = (call);						\

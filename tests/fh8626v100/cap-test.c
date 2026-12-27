@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 #include "h264.h"
-#include "gc1054-regs.h"
+#include "../../libraries/sensor/fh8626v100/gc1054-regs.h"
 
 static int die(const char *what)
 {

@@ -6,22 +6,29 @@ ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
 	-D_FILE_OFFSET_BITS=64 -I../../include/fh8852v100 \
 	-I../../../kernel/fh8626v100
 
-LIBS := libdsp.so
+LIBS := libdsp.so libisp.so libispcore.so libmipi.so libvmm.so libadvapi.so
 libdsp-objs := dsp/sys.o dsp/vpss.o dsp/venc.o dsp/h264.o dsp/rc.o
+libisp-objs := isp/api.o isp/3a.o isp/regs.o isp/3a/ae-controller.o \
+	isp/3a/awb-controller.o isp/3a/isp-tuning.o isp/3a/motion.o
+libispcore-objs := ispcore/ispcore.o
+libmipi-objs := mipi/mipi.o
+libvmm-objs := vmm/vmm.o
+libadvapi-objs := advapi/isp.o
+libadvapi-libs := libisp.so
 
 all: $(LIBS)
 
 .SECONDARY:
 .SECONDEXPANSION:
-%.so: $$(%-objs)
+%.so: $$(%-objs) $$(%-libs)
 	$(CC) -shared -Wl,-soname,$@ -Wl,-z,defs $(LDFLAGS) -o $@ $^ -lpthread -lm
 
 %.o: %.c
 	$(CC) $(ALL_CFLAGS) -MMD -c -o $@ $<
 
 clean:
-	rm -f $(LIBS) */*.o */*.d
+	rm -f $(LIBS) */*.o */*.d */*/*.o */*/*.d
 
--include $(wildcard */*.d)
+-include $(wildcard */*.d */*/*.d)
 
 .PHONY: all clean
