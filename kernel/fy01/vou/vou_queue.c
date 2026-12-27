@@ -9,6 +9,7 @@
  * hardware finds at worst a node that is no longer shown.
  */
 #include <linux/jiffies.h>
+#include <linux/math64.h>
 #include <linux/slab.h>
 
 #include "vou_mpp.h"
@@ -435,7 +436,7 @@ static enum pts_verdict pts_check(struct vo_queue *q, u64 pts, u64 now, bool mor
 	}
 
 	/* Half a picture's time to either side counts as in time */
-	half = q->interval ? q->interval * 5 / 8 : chn_gap / 2;
+	half = q->interval ? div_s64(q->interval * 5, 8) : chn_gap / 2;
 	due = pts - q->first_pts;
 	elapsed = now - q->base_time;
 
@@ -447,7 +448,7 @@ static enum pts_verdict pts_check(struct vo_queue *q, u64 pts, u64 now, bool mor
 	} else if (elapsed < due - half) {
 		if (pts - q->last_pts > PTS_JUMP)
 			return pts_rebase(q, pts, now);
-		if (!q->interval || pts - q->last_pts <= q->interval * 8 / 5)
+		if (!q->interval || pts - q->last_pts <= div_s64(q->interval * 8, 5))
 			return PTS_KEEP;
 	}
 	q->interval = pts - q->last_pts;
