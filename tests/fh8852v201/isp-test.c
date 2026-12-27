@@ -33,6 +33,7 @@
 	}								\
 } while (0)
 
+static FH_SIZE input = { 1920, 1080 };
 static volatile int stop;
 static unsigned int rounds, failures;
 static unsigned int pics;
@@ -58,7 +59,7 @@ static void *isp_thread(void *arg)
 
 static void scaler_open(void)
 {
-	FH_VPU_SIZE vi = { { 1920, 1080 } };
+	FH_VPU_SIZE vi = { input };
 
 	CHECK(FH_VPSS_SetViAttr(&vi));
 	CHECK(FH_VPSS_Enable(VPU_MODE_ISP));
@@ -189,15 +190,18 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("%s\n", sensor->name);
+	if (strstr("gc1054_mipi sc1345_mipi", sensor->name))
+		input = (FH_SIZE){ 1280, 720 };
 
 	CHECK(FH_SYS_Init());
 	if (!late)
 		scaler_open();
-	CHECK(API_ISP_MemInit(1920, 1080));
+	CHECK(API_ISP_MemInit(input.u32Width, input.u32Height));
 	CHECK(API_ISP_GetBinAddr(&addr, &size));
 	CHECK(API_ISP_SensorRegCb(0, sensor));
 	CHECK(API_ISP_SensorInit());
-	CHECK(API_ISP_SetSensorFmt(FORMAT_1080P25));
+	CHECK(API_ISP_SetSensorFmt(input.u32Height == 720 ? FORMAT_720P25 :
+							    FORMAT_1080P25));
 	CHECK(API_ISP_Init());
 	CHECK(API_ISP_LoadIspParam((char *)(uintptr_t)addr));
 	CHECK(pthread_create(&thread, NULL, isp_thread, NULL));
