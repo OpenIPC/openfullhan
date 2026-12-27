@@ -53,6 +53,9 @@
 #define ISP_INT_PICTURE_START	BIT(13)
 #define ISP_INT_VPU_START	BIT(15)
 #define ISP_CTRL		0x18
+#define ISP_BAYER_FMT		0x24
+#define ISP_BAYER_STATS_EN	BIT(13)
+#define ISP_BAYER_NR3D_BYPASS	BIT(23)
 #define ISP_INPUT_CTRL		0x68
 
 enum { CLK_DPHY, CLK_WRAP, CLK_CSI, NUM_CSI_CLKS };
@@ -101,10 +104,10 @@ static irqreturn_t fh_isp_irq(int irq, void *data)
 		WRITE_ONCE(isp->overflows, isp->overflows + 1);
 	if (status & ISP_INT_FRAME_END)
 		WRITE_ONCE(isp->ends, isp->ends + 1);
-	if (status & ISP_INT_PICTURE_START) {
+	if (status & ISP_INT_PICTURE_START)
 		WRITE_ONCE(isp->starts, isp->starts + 1);
+	if (status & (ISP_INT_FRAME_END | ISP_INT_PICTURE_START))
 		wake_up_all(&isp->wait);
-	}
 
 	return IRQ_HANDLED;
 }
@@ -237,12 +240,19 @@ static int fh_isp_start(struct fh_media_file *file)
 
 static void fh_isp_stop(struct fh_isp *isp)
 {
-	u32 starts = isp->starts;
+	u32 starts, fmt;
 
 	fh_vpu_suspend(isp->media->vpu);
-	/* The input closes behind a whole picture where there are any */
-	wait_event_timeout(isp->wait, READ_ONCE(isp->starts) != starts,
-			   msecs_to_jiffies(250));
+	fmt = readl(isp->regs + ISP_BAYER_FMT) & ~ISP_BAYER_STATS_EN;
+	writel(fmt | ISP_BAYER_NR3D_BYPASS, isp->regs + ISP_BAYER_FMT);
+	/*
+	 * That and the memory's addresses hold from the next picture start
+	 * on. The input closes behind a whole picture without them, where
+	 * there are any.
+	 */
+	starts = READ_ONCE(isp->starts);
+	wait_event_timeout(isp->wait, READ_ONCE(isp->starts) - starts >= 2,
+			   msecs_to_jiffies(500));
 	writel(readl(isp->regs + ISP_INPUT_CTRL) & ~1,
 	       isp->regs + ISP_INPUT_CTRL);
 	msleep(41);
@@ -253,16 +263,28 @@ static void fh_isp_stop(struct fh_isp *isp)
 	wake_up_all(&isp->wait);
 }
 
+/* The image processor needs pictures to stop, whoever has started it */
+static void fh_input_stop(struct fh_isp *isp)
+{
+	if (isp->owner)
+		fh_isp_stop(isp);
+	fh_csi_stop(isp);
+}
+
 static int fh_isp_wait(struct fh_isp *isp, void __user *arg)
 {
 	struct fh_isp_event event;
+	const u32 *count;
 	long ret;
 
 	if (copy_from_user(&event, arg, sizeof(event)))
 		return -EFAULT;
+	if (event.what > FH_ISP_WAIT_END)
+		return -EINVAL;
+	count = event.what == FH_ISP_WAIT_END ? &isp->ends : &isp->starts;
 
 	ret = wait_event_interruptible_timeout(isp->wait,
-			READ_ONCE(isp->starts) != event.since,
+			READ_ONCE(*count) != event.since,
 			msecs_to_jiffies(event.timeout_ms));
 	if (ret < 0)
 		return ret;
@@ -295,7 +317,7 @@ long fh_isp_ioctl(struct fh_media_file *file, unsigned int cmd,
 		break;
 	case FH_CSI_STOP:
 		if (isp->csi_owner == file)
-			fh_csi_stop(isp);
+			fh_input_stop(isp);
 		break;
 	case FH_ISP_START:
 		ret = fh_isp_start(file);
@@ -320,7 +342,7 @@ void fh_isp_release(struct fh_media_file *file)
 	if (isp->owner == file)
 		fh_isp_stop(isp);
 	if (isp->csi_owner == file)
-		fh_csi_stop(isp);
+		fh_input_stop(isp);
 	mutex_unlock(&isp->lock);
 }
 

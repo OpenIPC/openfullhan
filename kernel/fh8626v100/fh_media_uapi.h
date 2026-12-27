@@ -62,12 +62,22 @@ struct fh_csi_config {
  * The image processor's registers are the caller's to set, through mmap()
  * at FH_ISP_REGS, except those listed here, which belong to the driver:
  * 0x04, 0x08, 0x18, 0x2c, 0x68 and the scaler's 0x600-0xa00 and 0x1600 on.
+ * A stop turns off the temporal filter and the statistics, which write to
+ * the caller's memory.
  */
 #define FH_ISP_REGS		0xe8400000
 #define FH_ISP_REGS_SIZE	0x4000
 
-/* Waits for a picture to start after number since */
+/*
+ * Waits for the number of picture starts, or of picture ends, to differ from
+ * since. Registers written after an end apply to the whole of the next
+ * picture.
+ */
+#define FH_ISP_WAIT_START	0
+#define FH_ISP_WAIT_END		1
+
 struct fh_isp_event {
+	__u32 what;
 	__u32 since;
 	__u32 timeout_ms;
 	__u32 starts;		/* out */
