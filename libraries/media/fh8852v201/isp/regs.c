@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The image processor's registers. What they do was found by Peter Heinrich
+ * on an FH8626V200 camera, the same chip.
+ *
+ * Copyright (C) 2026 OpenIPC
+ */
+#include <math.h>
+
+#include "isp.h"
+
+#define INPUT			0x028
+#define INPUT_BAYER_MASK	0x1e
+#define INPUT_BAYER(b)		((b) << 1 | (b) << 3)
+#define BLACK_01		0x13c	/* 10 bits a site */
+#define BLACK_23		0x140
+#define STAT_GRID_ADDR		0x4ec
+#define STAT_ADDR		0x524
+#define WB_01			0x570	/* Q9 a site */
+#define WB_23			0x574
+#define SATURATION		0x600	/* Q8 */
+#define SATURATION_MAX		0x1c0	/* false colours from 0x1ff on */
+#define GAMMA			0x690
+#define GAMMA_POINTS		256
+#define CCM			0xa30
+#define YC_ADJUST		0xe00
+#define YC_ADJUST_MASK		0x00ff03ff
+
+/* The physical 2x2 site of the colours R, G, B and the second G */
+static const uint8_t bayer_slot[4][4] = {
+	{ 0, 1, 3, 2 }, { 1, 0, 2, 3 }, { 3, 2, 0, 1 }, { 2, 3, 1, 0 },
+};
+
+static void wr(struct isp *isp, unsigned int reg, uint32_t val)
+{
+	isp->regs[reg / 4] = val;
+}
+
+static void update(struct isp *isp, unsigned int reg, uint32_t mask,
+		   uint32_t val)
+{
+	wr(isp, reg, (isp->regs[reg / 4] & ~mask) | (val & mask));
+}
+
+static uint32_t min_u32(uint32_t a, uint32_t b)
+{
+	return a < b ? a : b;
+}
+
+/* The gains also give back the range that the black level takes */
+static void set_levels(struct isp *isp, const struct isp_look *l)
+{
+	const uint16_t level[4] = {
+		l->black[0], l->black[1], l->black[3], l->black[2],
+	};
+	const uint16_t gain[4] = { l->wb[0], l->wb[1], l->wb[2], l->wb[1] };
+	uint32_t mean = (level[0] + level[1] + level[2] + level[3]) / 4;
+	uint32_t b[4], g[4];
+	unsigned int i;
+
+	for (i = 0; i < 4; i++) {
+		unsigned int site = bayer_slot[l->bayer][i];
+
+		b[site] = min_u32(level[i] / 4, 1023);
+		g[site] = min_u32((uint64_t)gain[i] * l->dgain * 4096 /
+				  (64 * (4096 - mean)), 0x1fff);
+	}
+	wr(isp, BLACK_01, b[0] | b[1] << 16);
+	wr(isp, BLACK_23, b[2] | b[3] << 16);
+	wr(isp, WB_01, g[0] | g[1] << 16);
+	wr(isp, WB_23, g[2] | g[3] << 16);
+}
+
+/* Writes what differs from the last time, everything with all set */
+void regs_apply(struct isp *isp, bool all)
+{
+	const struct isp_look *l = &isp->look, *old = &isp->applied;
+	unsigned int i;
+
+	if (all || l->bayer != old->bayer)
+		update(isp, INPUT, INPUT_BAYER_MASK, INPUT_BAYER(l->bayer));
+	if (all || l->bayer != old->bayer || l->dgain != old->dgain ||
+	    memcmp(l->wb, old->wb, sizeof(l->wb)) ||
+	    memcmp(l->black, old->black, sizeof(l->black)))
+		set_levels(isp, l);
+	if (all || memcmp(l->ccm, old->ccm, sizeof(l->ccm)))
+		for (i = 0; i < CCM_COEFFS; i += 2)
+			wr(isp, CCM + 2 * i, (l->ccm[i] & 0x1fff) |
+			   (uint32_t)(l->ccm[i + 1] & 0x1fff) << 16);
+	if (all || l->sat != old->sat)
+		wr(isp, SATURATION, min_u32(l->sat * 4, SATURATION_MAX));
+	if (all || l->contrast != old->contrast ||
+	    l->brightness != old->brightness)
+		update(isp, YC_ADJUST, YC_ADJUST_MASK,
+		       min_u32(l->contrast, 0x3ff) |
+		       (uint32_t)(l->brightness & 0xff) << 16);
+	isp->applied = *l;
+}
+
+/* Behind the driver's neutral settings, for a stopped image processor */
+void regs_init(struct isp *isp)
+{
+	uint32_t p[GAMMA_POINTS];
+	unsigned int i;
+
+	/* The stage before it lifts the shadows more than it should */
+	for (i = 0; i < GAMMA_POINTS; i++)
+		p[i] = lround(65535 * pow(i / (GAMMA_POINTS - 1.0), 1.7));
+	for (i = 0; i < GAMMA_POINTS; i += 2)
+		wr(isp, GAMMA + 2 * i, p[i] | p[i + 1] << 16);
+	regs_stats_slot(isp, 0);
+	regs_apply(isp, true);
+}
+
+/* Where the statistics go from the next picture on */
+void regs_stats_slot(struct isp *isp, unsigned int slot)
+{
+	uint32_t addr = isp->stats_addr + slot * STATS_SLOT_SIZE;
+
+	wr(isp, STAT_ADDR, addr);
+	wr(isp, STAT_GRID_ADDR, addr + STATS_GRID);
+}
+
+/*
+ * Each site has 4 KiB of cells: the sum, the count, the maximum, the minimum.
+ * The controllers expect the digital gain in them, which is in the white
+ * balance here.
+ */
+void regs_read_grid(struct isp *isp, unsigned int slot, unsigned int dgain)
+{
+	const volatile uint32_t *base = (void *)((uint8_t *)isp->stats +
+				slot * STATS_SLOT_SIZE + STATS_GRID);
+	struct fh8626_grid *grid = &isp->grid;
+	unsigned int i, c;
+
+	for (i = 0; i < GRID_CELLS; i++) {
+		uint32_t mean[4], max = 0;
+
+		for (c = 0; c < 4; c++) {
+			const volatile uint32_t *cell = base + i * 4 +
+				bayer_slot[isp->applied.bayer][c] * 0x400;
+			uint32_t count = cell[1], top = cell[2];
+
+			mean[c] = count ? min_u32(((uint64_t)cell[0] * dgain /
+						   4) / count,
+						  GRID_MEAN_MAX) : 0;
+			if (top > max)
+				max = top;
+		}
+		grid->r[i] = mean[0];
+		grid->g[i] = (mean[1] + mean[3]) / 2;
+		grid->b[i] = mean[2];
+		grid->max[i] = min_u32(max * dgain / 64, GRID_MEAN_MAX);
+	}
+	grid->motion_valid = false;
+}

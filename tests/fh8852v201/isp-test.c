@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * A sensor library to H.264 through the media libraries:
+ * isp-test LIBRARY OUTPUT [late]
+ *
+ * Exposure and white balance have to settle, take what the caller sets and
+ * come back from a pause. With late, the scaler gets its size only after the
+ * image processor was started.
+ *
+ * Copyright (C) 2026 OpenIPC
+ */
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "dsp/fh_system_mpi.h"
+#include "dsp/fh_venc_mpi.h"
+#include "dsp/fh_vpu_mpi.h"
+#include "isp/isp_api.h"
+#include "isp/isp_enum.h"
+
+#define CHECK(call) do {						\
+	int ret_ = (call);						\
+	if (ret_) {							\
+		printf("FAIL %s: %d\n", #call, ret_);			\
+		exit(1);						\
+	}								\
+} while (0)
+
+static volatile int stop;
+static unsigned int rounds, failures;
+static unsigned int pics;
+static FILE *out;
+
+static double now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void *isp_thread(void *arg)
+{
+	while (!stop) {
+		if (API_ISP_Run())
+			failures++;
+		rounds++;
+	}
+	return arg;
+}
+
+static void scaler_open(void)
+{
+	FH_VPU_SIZE vi = { { 1920, 1080 } };
+
+	CHECK(FH_VPSS_SetViAttr(&vi));
+	CHECK(FH_VPSS_Enable(VPU_MODE_ISP));
+}
+
+static void encoder_open(void)
+{
+	FH_VENC_CHN_CAP cap = { FH_NORMAL_H264, { 1280, 720 } };
+	FH_VPU_CHN_CONFIG vpu = { { 1280, 720 } };
+	FH_VENC_CHN_CONFIG cfg = { 0 };
+	FH_H26X_VBR_ATTR *rc = &cfg.rc_attr.h264_vbr;
+
+	CHECK(FH_VPSS_SetChnAttr(0, &vpu));
+	CHECK(FH_VPSS_OpenChn(0));
+	CHECK(FH_VPSS_SetVOMode(0, VPU_VOMODE_SCAN));
+	CHECK(FH_VENC_CreateChn(0, &cap));
+	cfg.chn_attr.enc_type = FH_NORMAL_H264;
+	cfg.chn_attr.h264_attr.profile = H264_PROFILE_MAIN;
+	cfg.chn_attr.h264_attr.i_frame_intterval = 25;
+	cfg.chn_attr.h264_attr.size = vpu.vpu_chn_size;
+	cfg.rc_attr.rc_type = FH_RC_H264_VBR;
+	rc->init_qp = 30;
+	rc->bitrate = 2000000;
+	rc->IminQP = rc->PminQP = 12;
+	rc->ImaxQP = rc->PmaxQP = 48;
+	rc->FrameRate.frame_count = 25;
+	rc->FrameRate.frame_time = 1;
+	CHECK(FH_VENC_SetChnAttr(0, &cfg));
+	CHECK(FH_VENC_StartRecvPic(0));
+	CHECK(FH_SYS_BindVpu2Enc(0, 0));
+}
+
+static void report(const char *name, double at)
+{
+	ISP_AE_STATUS ae;
+	ISP_AWB_STATUS wb;
+
+	CHECK(API_ISP_GetAeStatus(&ae));
+	CHECK(API_ISP_GetAwbStatus(&wb));
+	printf("%-7s %4.1f line %u gain %u dgain %u luma %u of %u, wb %u %u %u\n",
+	       name, at, ae.u16CurrInttLine, ae.u16CurrAgain, ae.u16CurrDgain,
+	       ae.u08CurrLuma, ae.u08TarLuma, wb.u16RGain, wb.u16GGain,
+	       wb.u16BGain);
+}
+
+static void run(const char *name, double seconds)
+{
+	double start = now(), next = 0;
+
+	while (now() - start < seconds) {
+		FH_VENC_STREAM s;
+		unsigned int j;
+
+		if (now() - start >= next) {
+			report(name, next);
+			next += 0.5;
+		}
+		if (FH_VENC_GetStream_Block(FH_STREAM_H264, &s)) {
+			printf("FAIL no stream\n");
+			exit(1);
+		}
+		for (j = 0; j < s.h264_stream.nalu_cnt; j++)
+			fwrite(s.h264_stream.nalu[j].start, 1,
+			       s.h264_stream.nalu[j].length, out);
+		pics++;
+		CHECK(FH_VENC_ReleaseStream(s.chan));
+	}
+	report(name, seconds);
+}
+
+/* The controller goes up to half a stop over it for shadows, one under it for
+ * highlights: factors of 1.19 and 0.71 here */
+static void settled(const char *name, int target)
+{
+	ISP_AE_STATUS ae;
+	ISP_AWB_STATUS wb;
+	int r, b, ok;
+
+	CHECK(API_ISP_GetAeStatus(&ae));
+	CHECK(API_ISP_GetAwbStatus(&wb));
+	r = wb.u16RAvg * wb.u16RGain / (wb.u16GAvg + 1);
+	b = wb.u16BAvg * wb.u16BGain / (wb.u16GAvg + 1);
+	ok = ae.u08TarLuma == target && ae.u08CurrLuma * 100 < target * 125 &&
+	     ae.u08CurrLuma * 100 > target * 66 &&
+	     abs(r - 512) < 60 && abs(b - 512) < 60;
+	printf("%s %s: luma %u of %d, red %d and blue %d of 512\n",
+	       ok ? "ok" : "FAIL", name, ae.u08CurrLuma, target, r, b);
+	if (!ok)
+		exit(1);
+}
+
+int main(int argc, char **argv)
+{
+	struct isp_sensor_if *(*create)(void);
+	FH_UINT32 *bayer, addr, size;
+	struct isp_sensor_if *sensor;
+	ISP_BRIGHTNESS_CFG brt;
+	ISP_CONTRAST_CFG ctr;
+	AE_DEFAULT_CFG ae, ae_was;
+	AWB_DEFAULT_CFG awb, awb_was;
+	ISP_AE_STATUS st;
+	ISP_AWB_GAIN gain;
+	ISP_SAT_CFG sat;
+	pthread_t thread;
+	int late = argc == 4;
+	void *lib;
+
+	if (argc < 3)
+		return 1;
+	setvbuf(stdout, NULL, _IONBF, 0);
+	out = fopen(argv[2], "wb");
+	lib = dlopen(argv[1], RTLD_NOW);
+	create = lib ? dlsym(lib, "Sensor_Create") : NULL;
+	sensor = create ? create() : NULL;
+	if (!sensor || !out) {
+		printf("FAIL no sensor %s\n", lib ? "" : dlerror());
+		return 1;
+	}
+	printf("%s\n", sensor->name);
+
+	CHECK(FH_SYS_Init());
+	if (!late)
+		scaler_open();
+	CHECK(API_ISP_MemInit(1920, 1080));
+	CHECK(API_ISP_GetBinAddr(&addr, &size));
+	CHECK(API_ISP_SensorRegCb(0, sensor));
+	CHECK(API_ISP_SensorInit());
+	CHECK(API_ISP_SetSensorFmt(FORMAT_1080P25));
+	CHECK(API_ISP_Init());
+	CHECK(API_ISP_LoadIspParam((char *)(uintptr_t)addr));
+	CHECK(pthread_create(&thread, NULL, isp_thread, NULL));
+	CHECK(API_ISP_SensorKick());
+	if (late) {
+		usleep(300000);
+		scaler_open();
+	}
+	encoder_open();
+
+	run("start", 4);
+	settled("start", 116);
+
+	CHECK(API_ISP_GetAeDefaultCfg(&ae_was));
+	ae = ae_was;
+	ae.stAeLumaCfg.u08LumaRef = 80;
+	ae.stAeRangeCfg.u32InttMax = 10000;
+	CHECK(API_ISP_SetAeDefaultCfg(&ae));
+	run("darker", 2.5);
+	settled("darker", 80);
+	CHECK(API_ISP_GetAeStatus(&st));
+	if (st.u32CurrIntt > 10040) {
+		printf("FAIL %u us of 10000\n", st.u32CurrIntt);
+		return 1;
+	}
+	CHECK(API_ISP_SetAeDefaultCfg(&ae_was));
+
+	CHECK(API_ISP_GetAwbDefaultCfg(&awb_was));
+	awb = awb_was;
+	awb.stAwbEnableCfg.bMwbEn = FH_TRUE;
+	awb.stAwbManualCfg.stAwbGain = (ISP_AWB_GAIN){ 700, 512, 900 };
+	CHECK(API_ISP_SetAwbDefaultCfg(&awb));
+	CHECK(API_ISP_GetSaturation(&sat));
+	sat.bGainMappingEn = FH_FALSE;
+	sat.u08Sat = 0;
+	CHECK(API_ISP_SetSaturation(&sat));
+	CHECK(API_ISP_GetContrastCfg(&ctr));
+	CHECK(API_ISP_SetContrastCfg(&ctr));
+	CHECK(API_ISP_GetBrightnessCfg(&brt));
+	brt.s08Brt = -8;
+	CHECK(API_ISP_SetBrightnessCfg(&brt));
+	run("manual", 1.5);
+	CHECK(API_ISP_GetAwbGain(&gain));
+	if (gain.u16Rgain != 700 || gain.u16Ggain != 512 ||
+	    gain.u16Bgain != 900) {
+		printf("FAIL gains %u %u %u\n", gain.u16Rgain, gain.u16Ggain,
+		       gain.u16Bgain);
+		return 1;
+	}
+	CHECK(API_ISP_SetAwbDefaultCfg(&awb_was));
+
+	bayer = sensor->get_sensor_mirror_flip_bayer_format();
+	CHECK(API_ISP_SetMirrorAndflipEx(1, 0, bayer[2]));
+	CHECK(API_ISP_Pause());
+	usleep(300000);
+	CHECK(API_ISP_Resume());
+	run("resumed", 3);
+	settled("resumed", 116);
+	CHECK(API_ISP_DetectPicSize());
+
+	stop = 1;
+	pthread_join(thread, NULL);
+	fclose(out);
+	printf("%u pictures, %u rounds, %u failures\n", pics, rounds, failures);
+	CHECK(API_ISP_Exit());
+	CHECK(FH_SYS_Exit());
+	puts("PASSED");
+
+	return 0;
+}

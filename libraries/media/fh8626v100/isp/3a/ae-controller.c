@@ -147,6 +147,7 @@ void ae_controller_set_defaults(struct ae_config *cfg, uint32_t target_luma)
 	cfg->exposure_delay = 3;
 	cfg->gain_delay = 3;
 	cfg->digital_gain_delay = 2;
+	cfg->min_lines = 16;
 	cfg->clip_budget = 5;		/* 2% of the cells */
 	cfg->exposure_margin = 5;
 	cfg->slow_gain_enter = 256;	/* 4x analogue */
@@ -473,8 +474,9 @@ static void shutter_limits(const struct ae_controller *ae, uint32_t *min_out,
 		if (motion_max < max_shutter)
 			max_shutter = motion_max;
 	}
-	if (min_shutter < 16 && max_shutter >= 16)
-		min_shutter = 16;
+	if (min_shutter < ae->config.min_lines &&
+	    max_shutter >= ae->config.min_lines)
+		min_shutter = ae->config.min_lines;
 	if (max_shutter < min_shutter)
 		max_shutter = min_shutter;
 	/* Without slow shutter never stretch the frame. */

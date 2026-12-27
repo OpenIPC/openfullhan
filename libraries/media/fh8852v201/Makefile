@@ -7,11 +7,15 @@ ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
 	-D_FILE_OFFSET_BITS=64 -I. -I$(COMMON) -I$(COMMON)/dsp \
 	-I../../include/fh8852v200 -I../../../kernel/fh8626v100
 
-LIBS := libdsp.so libvmm.so
+LIBS := libdsp.so libvmm.so libisp.so libispcore.so libmipi.so
 libdsp-objs := dsp/vpss.o dsp/venc.o dsp/sets.o \
 	common/dsp/sys.o common/dsp/h264.o common/dsp/jpeg.o \
 	common/dsp/rc.o common/dsp/bgm.o
 libvmm-objs := vmm/vmm.o
+libisp-objs := isp/api.o isp/3a.o isp/regs.o common/isp/3a/ae-controller.o \
+	common/isp/3a/awb-controller.o common/isp/3a/isp-tuning.o
+libispcore-objs := ispcore/ispcore.o
+libmipi-objs := mipi/mipi.o
 
 all: $(LIBS)
 

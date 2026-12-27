@@ -31,6 +31,7 @@ struct ae_config {
 	ae_profile_t profile;
 	uint32_t line_time_ns;		/* Queried active timing; zero means unknown. */
 	uint32_t frame_lines;		/* current frame length */
+	uint32_t min_lines;		/* shortest integration (default 16) */
 	/*
 	 * Slow shutter. Integration normally stays inside the nominal frame,
 	 * the length a client chose. With max_frame_lines above it, AE may
