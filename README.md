@@ -205,6 +205,7 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `mmz` | media memory zones, `/dev/mmz_userdev` | same results as Molchip's `mmz.ko` over 1500 allocations and frees |
 | `fy_media` | the MPP's device bus, major 218 | loads and unloads |
 | `fybase` | module registry, `/proc/umap`, log (`/dev/logfy`), video buffer pools (`/dev/vb`) | same results as Molchip's `fybase.ko`: `/dev/vb` over 6000 random calls, the log, and the functions the other modules call |
+| `sys` | start and stop, binding, media clock, memory zones (`/dev/sys`) | same results as Molchip's `sys.ko` over 7500 random binds, unbinds, queries and sends |
 | `mc-vou` | HDMI/VGA and CVBS output | shows 16 video blocks, scaling and the SD output correctly |
 | `mc-vppu` | picture scaler | probes, loads and unloads |
 | `mc-jpeg` | JPEG codec | probes, loads and unloads |
@@ -219,7 +220,8 @@ All of this was in qemu-bench's `fy01` machine only, not on hardware.
 `hi3521a`). `mmz` keeps the ioctls of Molchip's, which the SDK's `libmpi` uses.
 
 The goal is Molchip's MPP interface, so that `libmpi` runs unchanged. `fybase`
-is new code with the same interface as Molchip's, which came without source. `libmpi` does not run yet: `sys`, the MPP side of the drivers above,
+and `sys` are new code with the same interface as Molchip's, which came without
+source. `libmpi` does not run yet: the MPP side of the drivers above,
 `media_process`, the `veu` encoder and others are still to be written.
 
 ```sh
