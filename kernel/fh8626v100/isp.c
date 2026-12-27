@@ -61,6 +61,8 @@
 
 enum { CLK_DPHY, CLK_WRAP, CLK_CSI, NUM_CSI_CLKS };
 
+#define FH_SENSOR_RATE		24000000
+
 struct fh_isp {
 	struct fh_media *media;
 	void __iomem *regs;
@@ -187,23 +189,9 @@ static int fh_csi_start(struct fh_media_file *file, void __user *arg)
 	return 0;
 }
 
-static int fh_csi_clock(struct fh_media_file *file, void __user *arg)
+static int fh_sensor_clock(struct fh_isp *isp, u32 rate)
 {
-	struct fh_isp *isp = file->media->isp;
-	u32 rate;
 	int ret;
-
-	if (get_user(rate, (u32 __user *)arg))
-		return -EFAULT;
-	if (isp->csi_owner && isp->csi_owner != file)
-		return -EBUSY;
-
-	if (!rate) {
-		if (isp->cis_on)
-			clk_disable_unprepare(isp->cis);
-		isp->cis_on = false;
-		return 0;
-	}
 
 	ret = clk_set_rate(isp->cis, rate);
 	if (ret)
@@ -222,6 +210,23 @@ static int fh_csi_clock(struct fh_media_file *file, void __user *arg)
 	}
 
 	return 0;
+}
+
+static int fh_csi_clock(struct fh_media_file *file, void __user *arg)
+{
+	struct fh_isp *isp = file->media->isp;
+	u32 rate;
+
+	if (get_user(rate, (u32 __user *)arg))
+		return -EFAULT;
+	if (isp->csi_owner && isp->csi_owner != file)
+		return -EBUSY;
+
+	/* It keeps running: a program looks for the sensor before it starts */
+	if (!rate)
+		return 0;
+
+	return fh_sensor_clock(isp, rate);
 }
 
 static int fh_isp_start(struct fh_media_file *file)
@@ -417,6 +422,10 @@ int fh_isp_probe(struct fh_media *media, struct platform_device *pdev)
 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(isp->isp_clks), isp->isp_clks);
 	if (ret)
 		return ret;
+
+	ret = fh_sensor_clock(isp, FH_SENSOR_RATE);
+	if (ret)
+		dev_warn(dev, "no sensor clock: %d\n", ret);
 
 	media->isp = isp;
 	writel(0, isp->regs + ISP_CTRL);
