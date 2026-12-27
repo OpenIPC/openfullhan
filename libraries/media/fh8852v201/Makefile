@@ -7,7 +7,9 @@ ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
 	-D_FILE_OFFSET_BITS=64 -I. -I$(COMMON) -I$(COMMON)/dsp \
 	-I../../include/fh8852v200 -I../../../kernel/fh8626v100
 
-LIBS := libdsp.so libvmm.so libisp.so libispcore.so libmipi.so
+LIBS := libdsp.so libvmm.so libisp.so libispcore.so libmipi.so \
+	libadvapi_isp.so libadvapi_md.so libadvapi_osd.so \
+	libadvapi.so libhd_rpc.so
 libdsp-objs := dsp/vpss.o dsp/venc.o dsp/sets.o \
 	common/dsp/sys.o common/dsp/h264.o common/dsp/jpeg.o \
 	common/dsp/rc.o common/dsp/bgm.o
@@ -16,6 +18,14 @@ libisp-objs := isp/api.o isp/3a.o isp/regs.o common/isp/3a/ae-controller.o \
 	common/isp/3a/awb-controller.o common/isp/3a/isp-tuning.o
 libispcore-objs := ispcore/ispcore.o
 libmipi-objs := mipi/mipi.o
+libadvapi_isp-objs := advapi/isp.o
+libadvapi_isp-libs := libisp.so
+libadvapi_md-objs := advapi/md.o
+libadvapi_md-libs := libdsp.so
+libadvapi_osd-objs := advapi/osd.o
+libadvapi_osd-libs := libdsp.so
+libadvapi-objs := stub/stub.o
+libhd_rpc-objs := stub/stub.o
 
 all: $(LIBS)
 

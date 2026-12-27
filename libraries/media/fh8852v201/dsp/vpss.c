@@ -16,6 +16,7 @@
 
 #include "dsp.h"
 #include "map.h"
+#include "boxes.h"
 
 #define MAX_MAPS	FH_VPU_MAX_BUFFERS
 #define HOLD_US		500000
@@ -32,6 +33,9 @@ struct vpss_chn {
 	unsigned int stride;
 	unsigned int buf_size;
 	uint64_t due;
+
+	struct vpss_box box[VPSS_BOXES];
+	unsigned int boxes, pic_width, pic_height;
 
 	/* What callers asked for, and what they have */
 	struct vpss_hold {
@@ -94,6 +98,133 @@ static void vpss_put(struct vpss_hold *hold)
 	hold->given = false;
 }
 
+static void *vpss_map(struct vpss_chn *chn, uint32_t addr)
+{
+	int i;
+
+	for (i = 0; i < MAX_MAPS; i++) {
+		if (chn->map[i].virt && chn->map[i].addr == addr)
+			return chn->map[i].virt;
+		if (!chn->map[i].virt) {
+			void *virt = map_shared(vpss.fd, chn->buf_size,
+						PROT_READ | PROT_WRITE, addr);
+
+			if (virt == MAP_FAILED)
+				return NULL;
+			chn->map[i].virt = virt;
+			chn->map[i].addr = addr;
+			return virt;
+		}
+	}
+
+	return NULL;
+}
+
+static uint8_t vpss_mix(uint8_t old, uint8_t new, uint8_t alpha)
+{
+	return alpha == 255 ? new :
+	       (old * (255 - alpha) + new * alpha + 127) / 255;
+}
+
+static uint8_t vpss_clip(int value, int max)
+{
+	return value < 16 ? 16 : value > max ? max : value;
+}
+
+/* Even edges, inside the picture; the colours as the overlay makes them */
+static void vpss_fill(struct vpss_chn *chn, uint8_t *luma, uint8_t *chroma,
+		      unsigned int x0, unsigned int y0, unsigned int x1,
+		      unsigned int y1, const struct vpss_box *box)
+{
+	int r = box->red, g = box->green, b = box->blue;
+	uint8_t color[3] = {
+		vpss_clip((77 * r + 150 * g + 29 * b) >> 8, 235),
+		vpss_clip((-43 * r - 85 * g + 128 * b + 32768) >> 8, 240),
+		vpss_clip((128 * r - 107 * g - 21 * b + 32768) >> 8, 240),
+	};
+	unsigned int x, y;
+	uint8_t *row;
+
+	for (y = y0; y < y1; y++) {
+		row = luma + y * chn->stride;
+		if (box->alpha == 255) {
+			memset(row + x0, color[0], x1 - x0);
+			continue;
+		}
+		for (x = x0; x < x1; x++)
+			row[x] = vpss_mix(row[x], color[0], box->alpha);
+	}
+	for (y = y0 / 2; y < y1 / 2; y++) {
+		row = chroma + y * chn->stride;
+		for (x = x0; x < x1; x++)
+			row[x] = vpss_mix(row[x], color[1 + x % 2],
+					  box->alpha);
+	}
+}
+
+/* With vpss.lock */
+static void vpss_draw(struct vpss_chn *chn, const struct fh_vpu_frame *frame)
+{
+	unsigned int width = chn->size.u32Width, height = chn->size.u32Height;
+	uint8_t *luma, *chroma;
+	unsigned int i;
+
+	if (!chn->boxes)
+		return;
+	luma = vpss_map(chn, frame->luma);
+	if (!luma)
+		return;
+	chroma = luma + (frame->chroma - frame->luma);
+
+	for (i = 0; i < chn->boxes; i++) {
+		const struct vpss_box *b = &chn->box[i];
+		unsigned int x0, y0, x1, y1, line;
+
+		x0 = b->x * width / chn->pic_width & ~1;
+		y0 = b->y * height / chn->pic_height & ~1;
+		x1 = (b->x + b->width) * width / chn->pic_width & ~1;
+		y1 = (b->y + b->height) * height / chn->pic_height & ~1;
+		line = (b->line * width / chn->pic_width + 1) & ~1;
+		if (!line)
+			line = 2;
+		if (x1 > width || y1 > height || x0 >= x1 || y0 >= y1)
+			continue;
+		if (x1 - x0 <= 2 * line || y1 - y0 <= 2 * line) {
+			vpss_fill(chn, luma, chroma, x0, y0, x1, y1, b);
+			continue;
+		}
+		vpss_fill(chn, luma, chroma, x0, y0, x1, y0 + line, b);
+		vpss_fill(chn, luma, chroma, x0, y1 - line, x1, y1, b);
+		vpss_fill(chn, luma, chroma, x0, y0 + line, x0 + line,
+			  y1 - line, b);
+		vpss_fill(chn, luma, chroma, x1 - line, y0 + line, x1,
+			  y1 - line, b);
+	}
+}
+
+EXPORT int fh_vpss_boxes(unsigned int chan, uint32_t pic_width,
+			 uint32_t pic_height, const struct vpss_box *boxes,
+			 unsigned int num)
+{
+	struct vpss_chn *chn;
+
+	if (chan >= NUM_VPSS)
+		return CHAN_ERR;
+	if (num > VPSS_BOXES || !pic_width || !pic_height)
+		return PARAM_ERR;
+
+	chn = &vpss.chn[chan];
+	pthread_mutex_lock(&vpss.lock);
+	if (num)
+		memcpy(chn->box, boxes, num * sizeof(*boxes));
+	chn->boxes = num;
+	chn->pic_width = pic_width;
+	chn->pic_height = pic_height;
+	pthread_mutex_unlock(&vpss.lock);
+
+	return RETURN_OK;
+}
+
 static void *vpss_thread(void *arg)
 {
 	struct vpss_chn *chn = arg;
@@ -122,6 +253,8 @@ static void *vpss_thread(void *arg)
 		pic.width = chn->size.u32Width;
 		pic.height = chn->size.u32Height;
 		pic.stride = chn->stride;
+		if (!ret)
+			vpss_draw(chn, &frame);
 		pthread_mutex_unlock(&vpss.lock);
 		if (ret)
 			continue;
@@ -414,28 +547,6 @@ EXPORT FH_SINT32 FH_VPSS_GetFramectrl(FH_UINT32 chan, FH_FRAMERATE *rate)
 	*rate = vpss.chn[chan].rate;
 
 	return RETURN_OK;
-}
-
-static void *vpss_map(struct vpss_chn *chn, uint32_t addr)
-{
-	int i;
-
-	for (i = 0; i < MAX_MAPS; i++) {
-		if (chn->map[i].virt && chn->map[i].addr == addr)
-			return chn->map[i].virt;
-		if (!chn->map[i].virt) {
-			void *virt = map_shared(vpss.fd, chn->buf_size,
-						PROT_READ | PROT_WRITE, addr);
-
-			if (virt == MAP_FAILED)
-				return NULL;
-			chn->map[i].virt = virt;
-			chn->map[i].addr = addr;
-			return virt;
-		}
-	}
-
-	return NULL;
 }
 
 /* Waits for the next picture; the channel is open and vpss.lock held */
