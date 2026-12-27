@@ -105,7 +105,7 @@ static bool ripe(const struct veu_bgm_question *q, const struct bgm_chn *c)
 {
 	const struct bgm_result *r = c ? find(c, q->pts) : NULL;
 
-	return !r || (q->pts && distance(r->pts, q->pts) <= ASK_NEAR_US);
+	return !r || !c->running || (q->pts && distance(r->pts, q->pts) <= ASK_NEAR_US);
 }
 
 static void ask_work_fn(struct work_struct *work);
