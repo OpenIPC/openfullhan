@@ -23,6 +23,10 @@
 #define FH_DDR_ARC		SZ_1M
 
 #define FH_JPEG_BASE		0xe8300000
+#define FH_CSI_WRAP_BASE	0xf1000000
+#define FH_CSI_BASE		0xf1100000
+#define FH_DPHY_BASE		0xf1700000
+#define ISPP_IRQ		FH_SPI(7)
 
 static int fh_media_pool_init(struct fh_media *media)
 {
@@ -201,9 +205,14 @@ static long fh_media_ioctl(struct file *filp, unsigned int cmd,
 		return fh_media_ioctl_alloc(file, arg);
 	}
 
-	mutex_lock(&file->lock);
-	ret = fh_jpeg_ioctl(file, cmd, arg);
-	mutex_unlock(&file->lock);
+	ret = fh_isp_ioctl(file, cmd, arg);
+	if (ret == -ENOTTY)
+		ret = fh_vpu_ioctl(file, cmd, arg);
+	if (ret == -ENOTTY) {
+		mutex_lock(&file->lock);
+		ret = fh_jpeg_ioctl(file, cmd, arg);
+		mutex_unlock(&file->lock);
+	}
 
 	return ret;
 }
@@ -234,6 +243,14 @@ static int fh_media_mmap(struct file *filp, struct vm_area_struct *vma)
 
 	if (vma->vm_pgoff > PHYS_PFN(U32_MAX))
 		return -EINVAL;
+
+	if (vma->vm_pgoff == PHYS_PFN(FH_ISP_REGS)) {
+		if (size > FH_ISP_REGS_SIZE)
+			return -EINVAL;
+		vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
+		return io_remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff,
+					  size, vma->vm_page_prot);
+	}
 
 	mem = fh_media_get(file->media, PFN_PHYS(vma->vm_pgoff), size);
 	if (!mem)
@@ -275,6 +292,9 @@ static int fh_media_release(struct inode *inode, struct file *filp)
 	struct fh_media *media = file->media;
 	struct fh_media_mem *mem, *next;
 
+	/* The image processor stops before the memory it writes goes */
+	fh_isp_release(file);
+	fh_vpu_release(file);
 	fh_jpeg_release(file);
 
 	mutex_lock(&media->lock);
@@ -321,19 +341,29 @@ static int fh_media_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = fh_vpu_probe(media);
+	if (ret)
+		goto remove_jpeg;
+
+	ret = fh_isp_probe(media, pdev);
+	if (ret)
+		goto remove_jpeg;
+
 	media->misc.minor = MISC_DYNAMIC_MINOR;
 	media->misc.name = "fh_media";
 	media->misc.fops = &fh_media_fops;
 	media->misc.parent = dev;
 	ret = misc_register(&media->misc);
 	if (ret)
-		goto remove_jpeg;
+		goto remove_isp;
 
 	dev_info(dev, "%zu MiB at %pa\n", media->pool.size / SZ_1M,
 		 &media->pool.base);
 
 	return 0;
 
+remove_isp:
+	fh_isp_remove(media);
 remove_jpeg:
 	fh_jpeg_remove(media);
 	return ret;
@@ -344,6 +374,7 @@ static int fh_media_remove(struct platform_device *pdev)
 	struct fh_media *media = platform_get_drvdata(pdev);
 
 	misc_deregister(&media->misc);
+	fh_isp_remove(media);
 	fh_jpeg_remove(media);
 
 	return 0;
@@ -360,6 +391,11 @@ static struct platform_driver fh_media_driver = {
 };
 
 static const struct resource fh_media_resources[] = {
+	DEFINE_RES_MEM_NAMED(FH_ISP_REGS, FH_ISP_REGS_SIZE, "isp"),
+	DEFINE_RES_MEM_NAMED(FH_CSI_WRAP_BASE, 0x40, "csi-wrap"),
+	DEFINE_RES_MEM_NAMED(FH_CSI_BASE, 0x200, "csi"),
+	DEFINE_RES_MEM_NAMED(FH_DPHY_BASE, 0x200, "dphy"),
+	DEFINE_RES_IRQ_NAMED(ISPP_IRQ, "isp"),
 	DEFINE_RES_MEM_NAMED(FH_JPEG_BASE, 0x600, "jpeg"),
 	DEFINE_RES_IRQ_NAMED(JPEG_IRQ, "jpeg"),
 };

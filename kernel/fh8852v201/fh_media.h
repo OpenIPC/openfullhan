@@ -13,7 +13,9 @@
 
 #include "fh_media_uapi.h"
 
+struct fh_isp;
 struct fh_jpeg;
+struct fh_vpu;
 
 /* The DDR between the kernel's memory and the ARC's */
 struct fh_media_pool {
@@ -26,6 +28,8 @@ struct fh_media_pool {
 struct fh_media {
 	struct device *dev;
 	struct miscdevice misc;
+	struct fh_isp *isp;
+	struct fh_vpu *vpu;
 	struct fh_jpeg *jpeg;
 	struct fh_media_pool pool;
 	/* The pool and the buffers of every file */
@@ -63,5 +67,24 @@ void fh_jpeg_remove(struct fh_media *media);
 long fh_jpeg_ioctl(struct fh_media_file *file, unsigned int cmd,
 		   void __user *arg);
 void fh_jpeg_release(struct fh_media_file *file);
+
+int fh_isp_probe(struct fh_media *media, struct platform_device *pdev);
+void fh_isp_remove(struct fh_media *media);
+long fh_isp_ioctl(struct fh_media_file *file, unsigned int cmd,
+		  void __user *arg);
+void fh_isp_release(struct fh_media_file *file);
+void fh_isp_halt(struct fh_isp *isp);
+void __iomem *fh_isp_regs(struct fh_isp *isp);
+int fh_isp_prepare(struct fh_isp *isp, unsigned int width,
+		   unsigned int height);
+
+int fh_vpu_probe(struct fh_media *media);
+long fh_vpu_ioctl(struct fh_media_file *file, unsigned int cmd,
+		  void __user *arg);
+void fh_vpu_release(struct fh_media_file *file);
+int fh_vpu_prepare(struct fh_vpu *vpu);
+int fh_vpu_resume(struct fh_vpu *vpu);
+void fh_vpu_suspend(struct fh_vpu *vpu);
+void fh_vpu_picture_end(struct fh_vpu *vpu);
 
 #endif
