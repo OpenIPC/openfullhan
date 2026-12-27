@@ -1,9 +1,0 @@
-menu "molchip audio support"
-
-config MOLCHIP_I2S
-	tristate "molchip i2s module"
-
-config MOLCHIP_ACODEC
-	tristate "molchip acodec module"
-
-endmenu

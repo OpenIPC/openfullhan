@@ -213,6 +213,7 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `jpeg` | JPEG encoder and decoder (`/dev/jpeg`) | `libmpi` encodes and decodes: the same files and pictures as with Molchip's `jpeg.ko`, and the same results over 3500 random calls. When the stream buffer wraps, Molchip's can overwrite a file the user still holds; this one does not |
 | `vdu` | Wave5 video decoder (`/dev/vdu`) | `libmpi` decodes H.264 and H.265, one to four channels: the same frames as with Molchip's `vdu.ko`, bit for bit those of a software decoder; streams with B-frames lose some frames with both |
 | `viu` | video input (`/dev/vi`) | same results as Molchip's `viu.ko` through `libmpi` and over 2378 random calls, except where Molchip's has bugs or this one checks more. qemu-bench has no video input: a test module wrote the frames and raised the interrupts, so no real picture has gone through it |
+| `i2s` | sound: AI, AO, AENC and ADEC (`/dev/i2s-0` to `-3`) | `libmpi` records, plays, encodes and decodes: the same samples as with Molchip's `i2s.ko`, and the same results over 1800 random calls. It programs the sound's channels of the DMA controller itself: Linux 7.3 has no driver for it |
 | `tp28xx-ad` | TP28xx analogue front end | loads and unloads |
 
 All of this was in qemu-bench's `fy01` machine only, not on hardware.
