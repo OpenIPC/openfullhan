@@ -6,7 +6,7 @@ MEDIA := ../../media/fh8626v100
 ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
 	-I../../include/fh8852v100 -I$(MEDIA)/mipi
 
-SENSORS := gc1054_mipi gc2053_mipi gc2083_mipi
+SENSORS := gc1054_mipi gc2053_mipi gc2083_mipi sc2336_mipi
 
 all: $(SENSORS:%=lib%.so)
 
