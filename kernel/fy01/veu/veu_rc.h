@@ -65,9 +65,11 @@ struct vrc {
 	s32 cost_p, cost_i, cost_r;
 	s32 cost_p_at_i;	/* cost_p when cost_i was measured */
 	bool have_p, have_i, have_r;
+	bool after_i;		/* the next picture follows an I picture */
 
 	s32 qp_p, qp_i;		/* the last ones */
 	s32 mean_qp;		/* of the P pictures, in 1/256 */
+	s32 run;		/* pictures in a row above or below cost_p */
 	u32 jump;		/* pictures left with free steps after a scene change */
 
 	u32 peak[VRC_PEAK];

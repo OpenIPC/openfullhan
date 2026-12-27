@@ -810,7 +810,7 @@ static int add_user_data(struct veu_chn *c, const struct veu_user_data *d)
 		return ERR_NULL_PTR;
 	if (!d->len || d->len > VEU_USER_DATA_LEN)
 		return ERR_ILLEGAL_PARAM;
-	copy = memdup_user(u64_to_user_ptr(d->ptr), d->len);
+	copy = memdup_user((void __user *)(uintptr_t)d->ptr, d->len);
 	if (IS_ERR(copy))
 		return PTR_ERR(copy);
 	spin_lock_bh(&c->lock);
@@ -1001,7 +1001,7 @@ static long get_stream(struct veu_chn *c, struct venc_stream __user *arg)
 		return ERR_ILLEGAL_PARAM;
 	}
 	packs = s.packs;
-	up = u64_to_user_ptr(packs);
+	up = (void __user *)(uintptr_t)packs;
 	if (!up)
 		return ERR_NULL_PTR;
 	for (i = 0; i < f.packs; i++) {

@@ -37,6 +37,8 @@
 #define CREDIT_SECONDS	2		/* of unspent rate that may be kept */
 #define DEBT_SECONDS	8
 #define JUMP_PICS	4
+#define BELOW_I		3	/* a P picture's QP is not lower than the I picture's less this */
+#define SLACK		(ONE * 5 / 4)	/* the QP stays if it is off by less */
 
 /* 6 * log2(v) in 1/256 */
 static s32 cost_of(u32 v)
@@ -263,36 +265,46 @@ static u32 qp_p(struct vrc *rc)
 {
 	static const u8 bands[] = { 3, 4, 6, 9, 12, 16, QP_MAX };
 	const struct vrc_cfg *c = &rc->cfg;
-	s32 qp = rc->qp_p, want, lo, hi, band = bands[c->fluct];
+	s32 last = rc->after_i ? round_qp(rc->mean_qp) : rc->qp_p;
+	s32 qp = last, want, lo, hi, step, floor, band = bands[c->fluct];
 	u64 peak_max;
 	s64 t;
 
-	/* Take back a tenth of the GOP's debt with each picture */
-	t = rc->p_plan - div_s64(rc->debt, 10);
+	/* Take the GOP's debt back over the next second or so */
+	t = rc->p_plan - div_s64(rc->debt, clamp(c->gop / 2, 10u, 30u));
 	rc->target = clamp(t, (s64)(rc->p_plan / 3 + 1), (s64)rc->p_plan * 3);
 	if (!rc->have_p)
 		return clamp(qp, (s32)c->p_qp_min, (s32)c->p_qp_max);
 
 	want = rc->cost_p - cost_of(rc->target);
-	/* Stay with the last QP while it is about right */
-	if (want > qp * ONE + ONE * 5 / 8 || want < qp * ONE - ONE * 5 / 8)
+	/* Stay with the last QP while it is about right: steps can be seen */
+	if (want > qp * ONE + SLACK || want < qp * ONE - SLACK)
 		qp = round_qp(want);
 
 	if (rc->jump) {
-		lo = rc->qp_p - 4;
-		hi = rc->qp_p + 10;
+		lo = last - 2;
+		hi = last + 10;
 	} else {
-		lo = max(rc->qp_p - 2, (rc->mean_qp >> 8) - band);
-		hi = min(rc->qp_p + 2, (rc->mean_qp >> 8) + 1 + band);
+		/* Two steps only if it is far off */
+		step = abs(want - last * ONE) > 4 * ONE ? 2 : 1;
+		lo = max(last - step, (rc->mean_qp >> 8) - band);
+		hi = min(last + step, (rc->mean_qp >> 8) + 1 + band);
 		/* The band moves with the mean: never against the wanted way */
-		lo = min(lo, rc->qp_p);
-		hi = max(hi, rc->qp_p);
+		lo = min(lo, last);
+		hi = max(hi, last);
 	}
 	qp = clamp(qp, lo, hi);
+	/*
+	 * Much finer than the I picture it would code that one's faults, and be
+	 * as large as an I picture itself.
+	 */
+	floor = min(rc->qp_i - BELOW_I, (s32)c->p_qp_max);
+	if (rc->have_i)
+		qp = max(qp, floor);
 
 	peak_max = div_u64((u64)rc->nominal * c->max_rate, 100) * VRC_PEAK;
 	if (rc->peak_cnt == VRC_PEAK && rc->peak_sum > peak_max)
-		qp = max(qp, rc->qp_p + 2);
+		qp = max(qp, last + 2);
 	return clamp(qp, (s32)c->p_qp_min, (s32)c->p_qp_max);
 }
 
@@ -340,6 +352,7 @@ void vrc_done(struct vrc *rc, enum vrc_type type, u32 qp, u32 bytes)
 		rc->cost_i = cost;
 		rc->cost_p_at_i = rc->cost_p;
 		rc->have_i = true;
+		rc->after_i = true;
 		rc->qp_i = qp;
 		spend(rc, bytes, rc->target);
 		return;
@@ -354,16 +367,27 @@ void vrc_done(struct vrc *rc, enum vrc_type type, u32 qp, u32 bytes)
 		rc->mean_qp = qp * ONE;
 		/* The first QP was a guess */
 		rc->jump = JUMP_PICS;
-	} else if (off > 6 * ONE || off < -6 * ONE) {
-		/* Twice or half as expensive: another scene */
+	} else if (off > 6 * ONE && (s32)qp >= rc->qp_p && !rc->jump) {
+		/* Twice as expensive: another scene */
 		rc->cost_p = cost;
 		rc->jump = JUMP_PICS;
 	} else {
-		rc->cost_p += off / (off > 2 * ONE || off < -2 * ONE ? 2 : 4);
+		/*
+		 * A picture with a lower QP than the one before also codes what
+		 * that one left out, and one with a higher QP saves it. So a
+		 * single picture says little: follow slowly, but not if several
+		 * agree.
+		 */
+		if ((off > 0) != (rc->run > 0))
+			rc->run = 0;
+		rc->run = clamp(rc->run + (off > 0 ? 1 : -1), -8, 8);
+		off = clamp(off, -6 * ONE, 6 * ONE);
+		rc->cost_p += off / (rc->jump ? 2 : abs(rc->run) >= 4 ? 4 : 8);
 		if (rc->jump)
 			rc->jump--;
 	}
 	rc->qp_p = qp;
+	rc->after_i = false;
 	if (rc->jump)
 		rc->mean_qp = qp * ONE;
 	else
