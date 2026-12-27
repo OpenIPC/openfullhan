@@ -103,6 +103,7 @@ static bool h264_sets(struct sets *sets, const struct h264_seq *seq,
 	int profile = flags & FH_VEU_8X8 ? H264_PROFILE_HIGH :
 		      flags & FH_VEU_CABAC ? H264_PROFILE_MAIN :
 					     H264_PROFILE_BASELINE;
+	unsigned int refs = flags & FH_VEU_SMART ? 2 : 1;
 	struct bits b = { .num = 0 };
 
 	put(&b, 0x67, 8);
@@ -120,7 +121,7 @@ static bool h264_sets(struct sets *sets, const struct h264_seq *seq,
 	put_ue(&b, 12);			/* 16 bits of frame_num */
 	put_ue(&b, 0);
 	put_ue(&b, 12);			/* and of the order count */
-	put_ue(&b, 1);
+	put_ue(&b, refs);
 	put(&b, 0, 1);
 	put_ue(&b, seq->coded_width / 16 - 1);
 	put_ue(&b, seq->coded_height / 16 - 1);
@@ -148,7 +149,9 @@ static bool h264_sets(struct sets *sets, const struct h264_seq *seq,
 	put_zeros(&b, 2);
 	put(&b, !!(flags & FH_VEU_CABAC), 1);
 	put(&b, 0, 1);
-	put_zeros(&b, 3);
+	put_zeros(&b, 1);
+	put_ue(&b, refs - 1);
+	put_ue(&b, refs - 1);
 	put(&b, 0, 3);
 	put_zeros(&b, 3);		/* QP 26 */
 	put(&b, 0, 3);
@@ -198,8 +201,9 @@ static void put_profile(struct bits *b, const struct h264_seq *seq)
 }
 
 static bool h265_sets(struct sets *sets, const struct h264_seq *seq,
-		      uint8_t *out, size_t size)
+		      unsigned int flags, uint8_t *out, size_t size)
 {
+	unsigned int refs = flags & FH_VEU_SMART ? 2 : 1;
 	struct bits b = { .num = 0 };
 
 	put(&b, 0x4001, 16);
@@ -208,7 +212,7 @@ static bool h265_sets(struct sets *sets, const struct h264_seq *seq,
 	put(&b, 0xffff, 16);
 	put_profile(&b, seq);
 	put(&b, 1, 1);
-	put_ue(&b, 1);
+	put_ue(&b, refs);
 	put_zeros(&b, 2);
 	put(&b, 0, 6);
 	put_ue(&b, 0);
@@ -227,7 +231,7 @@ static bool h265_sets(struct sets *sets, const struct h264_seq *seq,
 	put_zeros(&b, 2);
 	put_ue(&b, 12);			/* 16 bits of the order count */
 	put(&b, 1, 1);
-	put_ue(&b, 1);
+	put_ue(&b, refs);
 	put_zeros(&b, 2);
 	put_ue(&b, 0);			/* coding blocks of 8 to 32 */
 	put_ue(&b, 2);
@@ -239,7 +243,10 @@ static bool h265_sets(struct sets *sets, const struct h264_seq *seq,
 	put(&b, 1, 1);			/* SAO */
 	put(&b, 0, 1);
 	put_ue(&b, 0);
-	put(&b, 0, 2);
+	put(&b, refs > 1, 1);		/* long-term references */
+	if (refs > 1)
+		put_ue(&b, 0);
+	put(&b, 0, 1);
 	put(&b, 1, 1);			/* strong intra smoothing */
 	put(&b, 1, 1);
 	put_colours(&b);
@@ -257,7 +264,9 @@ static bool h265_sets(struct sets *sets, const struct h264_seq *seq,
 	put(&b, 0, 5);
 	put(&b, 0, 1);
 	put(&b, 1, 1);			/* cabac_init_flag in slices */
-	put_zeros(&b, 3);		/* QP 26 */
+	put_ue(&b, refs - 1);
+	put_ue(&b, refs - 1);
+	put_zeros(&b, 1);		/* QP 26 */
 	put(&b, 0, 2);
 	put(&b, 1, 1);			/* the QP changes in a block */
 	put_ue(&b, 1);
@@ -275,7 +284,7 @@ void sets_make(struct sets *sets, const struct h264_seq *seq,
 	       unsigned int flags, uint8_t *out, size_t size)
 {
 	memset(sets, 0, sizeof(*sets));
-	if (!(flags & FH_VEU_H265 ? h265_sets(sets, seq, out, size) :
+	if (!(flags & FH_VEU_H265 ? h265_sets(sets, seq, flags, out, size) :
 				    h264_sets(sets, seq, flags, out, size)))
 		memset(sets, 0, sizeof(*sets));
 }

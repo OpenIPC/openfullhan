@@ -18,6 +18,8 @@
 /* What a channel keeps when nobody takes its stream */
 #define MAX_PACKETS	12
 #define MAX_QUEUED	(1536 * 1024)
+/* The order count has 16 bits, and tells the kept picture by them */
+#define MAX_GOP		16384
 
 struct packet {
 	struct packet *next;
@@ -37,7 +39,9 @@ struct venc_chn {
 	/* Picture by picture, under the channel's lock */
 	pthread_mutex_t lock;
 	int fd;
+	FH_VENC_TYPE type;	/* the engine is open for */
 	unsigned int flags;
+	bool smart;
 	bool cavlc;
 	uint8_t *map;
 	size_t map_size;
@@ -46,6 +50,8 @@ struct venc_chn {
 	struct jpeg_rc jpeg;
 	bool want_idr;
 	unsigned int gop_pos;
+	/* The background the last IDR picture is of, 0 for none */
+	unsigned int background;
 
 	/* Under the streams' lock */
 	struct packet *head, **tail;
@@ -83,6 +89,11 @@ static bool is_h265(FH_VENC_TYPE type)
 static bool is_jpeg(FH_VENC_TYPE type)
 {
 	return type == FH_JPEG || type == FH_MJPEG;
+}
+
+static bool is_smart(FH_VENC_TYPE type)
+{
+	return type == FH_SMART_H264 || type == FH_SMART_H265;
 }
 
 /* All four kinds begin alike */
@@ -304,24 +315,33 @@ static int venc_open(struct venc_chn *chn, const struct picture *pic)
 		.flags = venc_flags(chn),
 		/* 3 bits a pixel, which no I picture should come near */
 		.stream_size = pic->width * pic->height * 3 / 8 + 65536,
-	};
+	}, smart;
 
 	if (chn->fd >= 0 && chn->seq.width == pic->width &&
-	    chn->seq.height == pic->height && chn->flags == cfg.flags)
+	    chn->seq.height == pic->height && chn->flags == cfg.flags &&
+	    chn->type == chn->cfg.chn_attr.enc_type)
 		return 0;
 
 	venc_close(chn);
 	chn->fd = media_open();
 	if (chn->fd < 0)
 		return -errno;
-	if (media_ioctl(chn->fd, FH_VEU_CONFIG, &cfg)) {
+	/* Another picture to keep; without room for it a plain sequence */
+	smart = cfg;
+	smart.flags |= FH_VEU_SMART;
+	chn->smart = is_smart(chn->cfg.chn_attr.enc_type) &&
+		     !media_ioctl(chn->fd, FH_VEU_CONFIG, &smart);
+	if (chn->smart) {
+		cfg = smart;
+	} else if (media_ioctl(chn->fd, FH_VEU_CONFIG, &cfg)) {
 		venc_close(chn);
 		return -ENOMEM;
 	}
 	if (venc_map(chn, cfg.stream_size, cfg.stream_addr))
 		return -ENOMEM;
 
-	chn->flags = cfg.flags;
+	chn->flags = cfg.flags & ~FH_VEU_SMART;
+	chn->type = chn->cfg.chn_attr.enc_type;
 	chn->seq.width = pic->width;
 	chn->seq.height = pic->height;
 	chn->seq.coded_width = cfg.width;
@@ -382,6 +402,7 @@ static void venc_queue(struct venc_chn *chn, const struct fh_veu_frame *frame,
 	size_t size = frame->header_len + frame->bytes;
 	struct packet *pkt = malloc(sizeof(*pkt) + size);
 	bool h265 = chn->flags & FH_VEU_H265;
+	bool idr = frame->idr == FH_VEU_IDR;
 	FH_H26X_STREAM *s;
 	unsigned int i;
 	uint8_t *p;
@@ -398,8 +419,8 @@ static void venc_queue(struct venc_chn *chn, const struct fh_veu_frame *frame,
 	pkt->stream.info.MeanQp = frame->qp;
 	s = &pkt->stream.h264_stream;
 	s->start = pkt->data;
-	s->frame_type = frame->idr ? FH_FRAME_I : FH_FRAME_P;
-	s->ref_type = frame->idr ? FH_REF_IDR : FH_REF_P_REF_IDR;
+	s->frame_type = idr ? FH_FRAME_I : FH_FRAME_P;
+	s->ref_type = idr ? FH_REF_IDR : FH_REF_P_REF_IDR;
 	s->time_stamp = time_us;
 	p = pkt->data;
 	memcpy(p, frame->header, frame->header_len);
@@ -409,9 +430,9 @@ static void venc_queue(struct venc_chn *chn, const struct fh_veu_frame *frame,
 	}
 	memcpy(p, chn->map + frame->offset, frame->bytes);
 	if (h265)
-		type = frame->idr ? NALU_H265_IDR_W_RADL : NALU_H265_TRAIL_R;
+		type = idr ? NALU_H265_IDR_W_RADL : NALU_H265_TRAIL_R;
 	else
-		type = frame->idr ? NALU_IDR : NALU_P_SLICE;
+		type = idr ? NALU_IDR : NALU_P_SLICE;
 	add_nalu(s, type, p, frame->bytes);
 	pkt->size = s->length;
 	venc_push(chn, pkt);
@@ -472,6 +493,30 @@ static int venc_jpeg(struct venc_chn *chn, const struct picture *pic)
 	return RETURN_OK;
 }
 
+/*
+ * An IDR picture every interval; in a smart sequence, while the background
+ * model runs, when it has a new background, and key pictures in between
+ */
+static unsigned int venc_picture_type(struct venc_chn *chn)
+{
+	unsigned int interval = h264_attr(chn)->i_frame_intterval;
+	struct fh_bgm_state bgm;
+	bool known;
+
+	known = chn->smart && interval > 1 && chn->gop_pos < MAX_GOP &&
+		!media_ioctl(chn->fd, FH_BGM_STATE, &bgm);
+	if (!chn->want_idr && known && !chn->background)
+		chn->background = bgm.background;
+	if (chn->want_idr || !interval ||
+	    (known ? chn->background != bgm.background :
+		     chn->gop_pos >= interval)) {
+		chn->background = known ? bgm.background : 0;
+		return FH_VEU_IDR;
+	}
+
+	return known && chn->gop_pos % interval == 0 ? FH_VEU_KEY : 0;
+}
+
 int venc_encode(unsigned int index, const struct picture *pic)
 {
 	struct venc_chn *chn = &venc.chn[index];
@@ -504,15 +549,15 @@ int venc_encode(unsigned int index, const struct picture *pic)
 	frame.luma = pic->luma;
 	frame.chroma = pic->chroma;
 	frame.stride = pic->stride;
-	frame.idr = chn->want_idr || !h264_attr(chn)->i_frame_intterval ||
-		    chn->gop_pos >= h264_attr(chn)->i_frame_intterval;
+	frame.idr = venc_picture_type(chn);
 
-	qp = rc_qp(&chn->rc, frame.idr);
+	qp = rc_qp(&chn->rc, frame.idr == FH_VEU_IDR);
 	for (;;) {
 		frame.qp = qp;
-		if (frame.idr && !frame.header_len) {
-			sets_make(&sets, &chn->seq, chn->flags, frame.header,
-				  sizeof(frame.header));
+		if (frame.idr == FH_VEU_IDR && !frame.header_len) {
+			sets_make(&sets, &chn->seq, chn->flags |
+				  (chn->smart ? FH_VEU_SMART : 0),
+				  frame.header, sizeof(frame.header));
 			frame.header_len = sets.len;
 			chn->gop_pos = 0;
 		}
@@ -521,7 +566,7 @@ int venc_encode(unsigned int index, const struct picture *pic)
 		if (ret != -ENOSPC || qp == 51)
 			break;
 		qp = qp + 8 > 51 ? 51 : qp + 8;
-		frame.idr = 1;
+		frame.idr = FH_VEU_IDR;
 	}
 	if (ret) {
 		chn->want_idr = true;
@@ -531,7 +576,7 @@ int venc_encode(unsigned int index, const struct picture *pic)
 
 	chn->want_idr = false;
 	chn->gop_pos++;
-	rc_update(&chn->rc, frame.idr, qp, frame.bytes * 8);
+	rc_update(&chn->rc, frame.idr == FH_VEU_IDR, qp, frame.bytes * 8);
 	venc_queue(chn, &frame, &sets, pic->time_us);
 
 unlock:
