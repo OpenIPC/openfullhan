@@ -112,10 +112,9 @@ static void set_curve(struct isp *isp, unsigned int reg, const uint32_t *points,
 		   points[i] | (i + 1 < count ? points[i + 1] << 16 : 0));
 }
 
+/* The GC1054's tuning has a luma curve behind the local tone mapping */
 static void set_gamma(struct isp *isp)
 {
-	const uint16_t *luma = isp->tuning.gc1054 ? isp_tuning_gamma_y :
-			       isp_gamma_y;
 	unsigned int i, bank;
 
 	for (i = 0; i < ISP_GAMMA_WORDS; i++) {
@@ -124,11 +123,30 @@ static void set_gamma(struct isp *isp)
 			   isp_gamma_rgb[2 * i] |
 			   (uint32_t)isp_gamma_rgb[2 * i + 1] << 16);
 		wr(isp, ISP_GAMMA_BANK(ISP_GAMMA_Y_BANK) + 4 * i,
-		   luma[2 * i] | (uint32_t)luma[2 * i + 1] << 16);
+		   isp_tuning_gamma_y[2 * i] |
+		   (uint32_t)isp_tuning_gamma_y[2 * i + 1] << 16);
 	}
 	update(isp, ISP_PIPE_CTRL,
-	       ISP_PIPE_RGB_GAMMA_BYPASS | ISP_PIPE_Y_GAMMA_BYPASS, 0);
+	       ISP_PIPE_RGB_GAMMA_BYPASS | ISP_PIPE_Y_GAMMA_BYPASS,
+	       isp->tuning.gc1054 ? 0 : ISP_PIPE_Y_GAMMA_BYPASS);
 	update(isp, ISP_CSC_CTRL, ISP_CSC_Y_CURVE_SEL, 0);
+}
+
+/*
+ * What the local tone mapping tells apart, in log2 of the 16-bit level, Q8:
+ * all below low is one black. The GC1054's is in the defaults.
+ */
+static void set_ltm_range(struct isp *isp)
+{
+	const uint32_t low = 2304, mid = 3300, high = 4095;
+
+	if (isp->tuning.gc1054)
+		return;
+	wr(isp, ISP_LTM_ADAPT_KNEES, ISP_LTM_ADAPT_KNEE_PAIR(low, mid));
+	wr(isp, ISP_LTM_ADAPT_LO_SEGMENT, ISP_LTM_ADAPT_MIDPOINT(511) |
+	   ISP_LTM_ADAPT_LO_SLOPE_Q12(511 * 4096 / (mid - low)));
+	wr(isp, ISP_LTM_ADAPT_HI_SEGMENT,
+	   ISP_LTM_ADAPT_HI_SLOPE_Q12(512 * 4096 / (high - mid)));
 }
 
 /* Purple fringes: a sector 30 degrees to each side of 15 on the CbCr plane */
@@ -346,6 +364,7 @@ void regs_init(struct isp *isp)
 	wr(isp, ISP_NR3D_BUF_ADDR, isp->nr3d.addr);
 	regs_stats_slot(isp, 0);
 
+	set_ltm_range(isp);
 	set_gamma(isp);
 	set_pfc(isp);
 	update(isp, ISP_LUMA_ADJ, ISP_CONTRAST_MASK | ISP_BRIGHTNESS_MASK, 64);
