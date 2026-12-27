@@ -35,6 +35,39 @@ struct fb_funcs {
 	int (*buffer_done)(u32 dev, u32 gfx, u32 phys);
 };
 
+/*
+ * Let a taken node of a graphics layer go. The frame buffer driver hears of
+ * every surface that vo_gfx_update() has accepted, also of those that were never
+ * seen. It must not call back: this is under vo_dev.lock.
+ */
+static void gfx_free(struct vo_dev *d, u32 gfx, struct vo_node *n)
+{
+	const struct fb_funcs *fb;
+	struct umap_module *m;
+
+	/* A module's memory stays until RCU's readers are done */
+	rcu_read_lock();
+	m = CMPI_GetModuleById(FY_ID_FB);
+	if (m && (!m->export_funcs || !try_module_get(m->owner)))
+		m = NULL;
+	rcu_read_unlock();
+	if (m) {
+		fb = m->export_funcs;
+		if (fb->buffer_done)
+			fb->buffer_done(d->id, gfx, n->f.phys[0]);
+		module_put(m->owner);
+	}
+	vo_queue_free(n);
+}
+
+static void gfx_flush(struct vo_dev *d, u32 gfx, enum vo_node_state from)
+{
+	struct vo_node *n;
+
+	while ((n = vo_queue_take(&vo_gfxs[gfx].q, from)))
+		gfx_free(d, gfx, n);
+}
+
 /* ---- the low-level driver ---- */
 
 static s32 lld(vou_cmd_e cmd, void *arg)
@@ -228,21 +261,23 @@ static bool frame_in_media(const struct video_frame_info *f)
 		return vo_media_room(f->phys[0]) > 0x40;
 	}
 
-	luma = stride * f->height;
+	/* RGB's strides are in pixels, and a window's last line may end early */
 	switch (f->pixel_format) {
 	case VO_PIXFMT_YUV_420SP:
+		luma = stride * f->height;
 		chroma = stride * DIV_ROUND_UP(f->height, 2);
 		break;
 	case VO_PIXFMT_YUV_422SP:
+		luma = stride * f->height;
 		chroma = luma;
 		break;
 	case 9:
-	case VO_PIXFMT_ARGB8888:	/* strides of RGB are in pixels */
-		luma *= 4;
+	case VO_PIXFMT_ARGB8888:
+		luma = (stride * (f->height - 1) + f->width) * 4;
 		chroma = 0;
 		break;
 	default:
-		luma *= 2;
+		luma = (stride * (f->height - 1) + f->width) * 2;
 		chroma = 0;
 	}
 	return vo_media_room(f->phys[0]) >= luma &&
@@ -808,22 +843,6 @@ static void layer_frame(struct vo_dev *d, u32 layer)
 	}
 }
 
-/* Surfaces that have left the screen */
-static void gfx_done(struct vo_dev *d)
-{
-	const struct fb_funcs *fb = CMPI_GetModuleFuncById(FY_ID_FB);
-	struct vo_node *n;
-	u32 i;
-
-	for (i = d->id; i < VO_GFXS; i += 2) {
-		while ((n = vo_queue_take(&vo_gfxs[i].q, VO_DONE))) {
-			if (fb && fb->buffer_done)
-				fb->buffer_done(d->id, i, n->f.phys[0]);
-			vo_queue_free(n);
-		}
-	}
-}
-
 /* Start the next write-back when the frame rate says so */
 static void wbc_frame(struct vo_dev *d)
 {
@@ -901,8 +920,10 @@ static int dev_thread(void *arg)
 				wbc_frame(d);
 			}
 		}
+		/* Surfaces that have left the screen */
+		gfx_flush(d, d->id, VO_DONE);
+		gfx_flush(d, d->id + 2, VO_DONE);
 		mutex_unlock(&d->lock);
-		gfx_done(d);
 		if (!d->id)
 			wbc_done();
 	}
@@ -1186,7 +1207,7 @@ static void dev_reclaim(struct vo_dev *d)
 		}
 	}
 	for (i = d->id; i < VO_GFXS; i += 2)
-		vo_queue_flush(&vo_gfxs[i].q, VO_SHOWN);
+		gfx_flush(d, i, VO_SHOWN);
 	if (!d->id)
 		vo_queue_flush(&vo_wbc.q, VO_SHOWN);
 }
@@ -1966,19 +1987,18 @@ static s32 gfx_apply(struct vo_dev *d, u32 gfx)
 {
 	struct vo_gfx *g = &vo_gfxs[gfx];
 	vou_gui_layer_cfg_t cfg = { d->id, gfx_block(gfx), 1 };
-	s32 x = g->pos.x & ~1, y = g->pos.y & ~1;
 	s32 ret;
 
 	if (!d->enabled || !g->enabled || !g->shown || !g->size.w || !g->size.h) {
 		gfx_block_off(gfx);
 		return 0;
 	}
-	/* Molchip's driver moves a window that does not fit there too */
-	if (x < 0 || y < 0 || x + g->size.w > d->out.width || y + g->size.h > d->out.height) {
-		x = d->out.width / 2;
-		y = d->out.height / 2;
-	}
-	cfg.window = (image_roi_t){ x, y, g->size.w, g->size.h };
+	/* A part may be off the screen to the right and to the bottom */
+	cfg.window = (image_roi_t){
+		clamp_t(s32, g->pos.x & ~1, 0, d->out.width - 2),
+		clamp_t(s32, g->pos.y & ~1, 0, d->out.height - 2),
+		g->size.w, g->size.h,
+	};
 	ret = lld(VOU_CMD_SET_GUI_LAYER_INFO, &cfg);
 	g->on = !ret;
 	return ret;
@@ -2010,9 +2030,13 @@ s32 vo_gfx_onoff(u32 gfx, bool on, const void *owner)
 		g->enabled = g->shown = false;
 		g->owner = NULL;
 		gfx_block_off(gfx);
-		vo_queue_close(&g->q);
 		vo_queue_wait_off(&g->q);
-		vo_queue_flush(&g->q, VO_SHOWN);
+		gfx_flush(d, gfx, VO_DONE);
+		gfx_flush(d, gfx, VO_SHOWN);
+		vo_queue_close(&g->q);
+		/* Whoever is next sets its own */
+		g->size = (struct vo_size){};
+		g->pos = (struct vo_point){};
 	}
 	mutex_unlock(&d->lock);
 	return ret;
@@ -2120,7 +2144,7 @@ s32 vo_gfx_update(u32 gfx, const struct video_frame_info *f, s32 ms)
 	if (g->on)
 		ret = show_node(d, gfx_block(gfx), n, &b);
 	else
-		vo_queue_free(n);
+		gfx_free(d, gfx, n);
 out:
 	mutex_unlock(&d->lock);
 	return ret;

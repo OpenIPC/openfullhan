@@ -626,12 +626,11 @@ void _update_buffer(vou_cfg_t *context, vou_dev_idx_e devId, vou_layer_idx_e lay
 			img_info->src_h = buffer->height;
 		}
 
-		if ( layerId == VOU_LAYER_HC ) { // for HC: auto crop if some part of the image is outside the display region
-			if ( img_info->dst_x + img_info->src_w > context->device[devId].width )
-				img_info->src_w = context->device[devId].width - img_info->dst_x;
-			if ( img_info->dst_y + img_info->src_h > context->device[devId].height )
-				img_info->src_h = context->device[devId].height - img_info->dst_y;
-		}
+		// auto crop if some part of the image is outside the display region
+		if ( img_info->dst_x + img_info->src_w > context->device[devId].width )
+			img_info->src_w = context->device[devId].width - img_info->dst_x;
+		if ( img_info->dst_y + img_info->src_h > context->device[devId].height )
+			img_info->src_h = context->device[devId].height - img_info->dst_y;
 
 		img_info->src_pitch = buffer->pitch;
 		img_info->src_orig_height = buffer->orig_height;
@@ -1954,9 +1953,10 @@ static inline vou_error_type_e _vou_cmd_set_gui_layer_info(vou_cfg_t *context, v
 	// NOTICE: DSD HW disregards BIT0 of OSD/HC layer x/y/w/h
 
 	if ( layerParam->eb ) {
-		if ( layerParam->window.x + layerParam->window.w > context->devcfg[devId].dev_info.width ||
-				layerParam->window.y + layerParam->window.h > context->devcfg[devId].dev_info.height ) {
-			printe("[%d]{%d} gui layer region(%u,%u,%u,%u) cannot exceed frame region(%u,%u)!",
+		// a picture that goes past the right or bottom edge is cropped in _update_buffer()
+		if ( layerParam->window.x >= context->devcfg[devId].dev_info.width ||
+				layerParam->window.y >= context->devcfg[devId].dev_info.height ) {
+			printe("[%d]{%d} gui layer region(%u,%u,%u,%u) is outside of frame region(%u,%u)!",
 					devId, layerId, layerParam->window.x, layerParam->window.y, layerParam->window.w, layerParam->window.h,
 					context->devcfg[devId].dev_info.width, context->devcfg[devId].dev_info.height);
 			ret = VOU_ERR_INVALID_LAYER_REGION;
