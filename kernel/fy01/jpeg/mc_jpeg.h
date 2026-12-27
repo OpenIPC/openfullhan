@@ -67,7 +67,6 @@ struct jpeg_regs {
 struct mc_jpeg {
 	struct jpeg_regs reg;
 	struct device *dev;
-	struct dentry *jpeg_debugfs_dir;
 };
 
 #endif /* __MC_JPEG_H__ */

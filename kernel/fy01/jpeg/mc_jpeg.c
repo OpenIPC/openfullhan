@@ -14,78 +14,59 @@
 
 #include "jpeg_common.h"
 #include "jpeg_api.h"
+#include "jpeg_mpp.h"
+#include "media-mem.h"
 
-#define JPEG_NAME			"molchip_jpeg"
-#define JPEG_CLASS_NAME		"molchip_class_jpeg"
+static unsigned int echnnum = JPEGE_MAX_CHN;
+module_param(echnnum, uint, 0444);
+MODULE_PARM_DESC(echnnum, "encoder channels, 1 to 32");
 
-static int major;
-static int minor;
-static dev_t devno;
-static struct class *cls;
-static struct device *test_device;
-struct cdev jpeg_cdev;
+/* ---- /dev/jpeg, for libmpi ---- */
 
-int jpeg_dbgfs_para = 3;//log level
-
-static ssize_t debugfs_jpeg_write(struct file *file, const char __user *buf, size_t size, loff_t *ppos)
+u32 jpeg_media_room(u32 phys)
 {
-	int rtn = 0;
-	char cmd[10];
+	unsigned long offset;
+	fyl_mmb_t *mmb = fyl_mmb_getby_phys_2(phys, &offset);
 
-	memset(cmd, 0x00, sizeof(cmd));
-	if (size > sizeof(cmd)) {
-		return 1;
-	}
-
-	rtn = copy_from_user(cmd, buf, size);
-	if (0 > rtn)
-		return 0;
-
-	if (cmd[0] == 'z') {
-		//jpeg_sample();
-		printk("jpeg sample\n");
-	}
-
-	return 1;
+	return mmb && offset < mmb->length ? mmb->length - offset : 0;
 }
-
-static const struct file_operations jpeg_dbg_operations = {
-	.write = debugfs_jpeg_write,
-};
 
 static int mcjpeg_open(struct inode *node, struct file *file)
 {
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
+	file->private_data = NULL;
+	return 0;
 }
 
 static int mcjpeg_release(struct inode *node, struct file *file)
 {
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
+	jpege_release(file);
+	return 0;
 }
 
 static long mcjpeg_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
+	long ret = jpegd_ioctl(file, cmd, arg);
+
+	return ret == -ENOIOCTLCMD ? jpege_ioctl(file, cmd, arg) : ret;
 }
 
-static ssize_t mcjpeg_read(struct file *file, char __user *buffer, size_t size, loff_t *loff)
+/*
+ * Only media memory. libmpi asks for twice the size of the stream buffer, but
+ * no file wraps around in it: what is after the buffer stays unmapped.
+ */
+static int mcjpeg_mmap(struct file *file, struct vm_area_struct *vma)
 {
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
-}
+	unsigned long size = vma->vm_end - vma->vm_start;
+	u32 room = 0;
 
-static ssize_t mcjpeg_write(struct file *file, const char __user *buffer, size_t size, loff_t *loff)
-{
-	int rtn = 0;
-	printk("%s, %d\n", __func__, __LINE__);
-	return rtn;
+	if (vma->vm_pgoff <= PHYS_PFN(U32_MAX))
+		room = jpeg_media_room(PFN_PHYS(vma->vm_pgoff));
+	if (!room)
+		return -EPERM;
+
+	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
+	return remap_pfn_range(vma, vma->vm_start, vma->vm_pgoff,
+			       min(size, PAGE_ALIGN(room)), vma->vm_page_prot);
 }
 
 static const struct file_operations mcjpeg_fops = {
@@ -93,140 +74,86 @@ static const struct file_operations mcjpeg_fops = {
 	.open = mcjpeg_open,
 	.release = mcjpeg_release,
 	.unlocked_ioctl = mcjpeg_ioctl,
-#ifdef CONFIG_COMPAT
-	.compat_ioctl = mcjpeg_ioctl,
-#endif
-	.read = mcjpeg_read,
-	.write = mcjpeg_write,
-	.llseek = default_llseek,
+	.poll = jpege_poll,
+	.mmap = mcjpeg_mmap,
 };
 
-static int mcjpeg_init(void)
-{
-	int rtn = 0;
+static struct fymedia_device mcjpeg_device = {
+	.minor = FY_ID_JPEGE,
+	.devfs_name = "jpeg",
+	.owner = THIS_MODULE,
+	.fops = &mcjpeg_fops,
+};
 
-	rtn = alloc_chrdev_region(&devno, minor, 1, JPEG_NAME);
-	if (rtn < 0) {
-		pr_err("fail to alloc_chrdev_region, %s !\n", JPEG_NAME);
-		return rtn;
-	}
-	major = MAJOR(devno);
-	minor = MINOR(devno);
-
-	cdev_init(&jpeg_cdev, &mcjpeg_fops);
-	jpeg_cdev.owner = THIS_MODULE;
-	rtn = cdev_add(&jpeg_cdev, devno, 1);
-	if (rtn) {
-		pr_err("fail to register %s dev !\n", JPEG_NAME);
-		return rtn;
-	}
-
-	cls = class_create(JPEG_CLASS_NAME);
-	if (IS_ERR(cls)) {
-		pr_err("fail to create %s !\n", JPEG_CLASS_NAME);
-		return -EBUSY;
-	}
-
-	test_device = device_create(cls, NULL, devno, NULL, JPEG_NAME);
-	if (IS_ERR(test_device)) {
-		pr_err("fail to create %s device !\n", JPEG_NAME);
-		return -EBUSY;
-	}
-
-	return rtn;
-}
-
-static void mcjpeg_exit(void)
-{
-	if (!IS_ERR(cls)) {
-		device_destroy(cls, devno);
-		class_destroy(cls);
-	}
-	unregister_chrdev(major, JPEG_NAME);
-}
+/* ---- the codec ---- */
 
 static int mc_jpeg_probe(struct platform_device *pdev)
 {
 	int rtn = 0;
 	struct mc_jpeg *jpeg;
 	struct device *dev = &pdev->dev;
-	struct resource *res;
 	jpeg_context_t *jpeg_handle = NULL;
 
 	jpeg = devm_kzalloc(dev, sizeof(*jpeg), GFP_KERNEL);
-	if (!jpeg) {
-		dev_err(dev, "fail to devm_kzalloc mc_jpeg !\n");
+	if (!jpeg)
 		return -ENOMEM;
-	}
-	jpeg->dev = &pdev->dev;
+	jpeg->dev = dev;
 
-	jpeg->reg.vdu_jpeg_clk = devm_clk_get(&pdev->dev, "vdu_jpeg_clk");
-	if (IS_ERR(jpeg->reg.vdu_jpeg_clk)) {
-		dev_err(&pdev->dev, "fail to found vdu_jpeg_clk !\n");
-		rtn = PTR_ERR(jpeg->reg.vdu_jpeg_clk);
-		goto alloc_exit;
-	}
+	jpeg->reg.vdu_jpeg_clk = devm_clk_get(dev, "vdu_jpeg_clk");
+	if (IS_ERR(jpeg->reg.vdu_jpeg_clk))
+		return dev_err_probe(dev, PTR_ERR(jpeg->reg.vdu_jpeg_clk),
+				     "no vdu_jpeg_clk\n");
 
 	jpeg->reg.vdu_ahb_reg = syscon_regmap_lookup_by_phandle(dev->of_node, "mochip,syscon-ap-vdu");
-	if (IS_ERR(jpeg->reg.vdu_ahb_reg)) {
-		dev_err(dev, "fail to map vdu_ahb_reg !\n");
-		rtn = PTR_ERR(jpeg->reg.vdu_ahb_reg);
-		goto alloc_exit;
-	}
+	if (IS_ERR(jpeg->reg.vdu_ahb_reg))
+		return dev_err_probe(dev, PTR_ERR(jpeg->reg.vdu_ahb_reg),
+				     "no mochip,syscon-ap-vdu\n");
 
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	jpeg->reg.jpeg_cfg_base = devm_ioremap_resource(dev, res);
-	if (IS_ERR((__force void *)jpeg->reg.jpeg_cfg_base)) {
-		rtn = PTR_ERR((__force void *)jpeg->reg.jpeg_cfg_base);
-		goto alloc_exit;
-	}
+	jpeg->reg.jpeg_cfg_base = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(jpeg->reg.jpeg_cfg_base))
+		return PTR_ERR(jpeg->reg.jpeg_cfg_base);
+
+	jpeg->reg.jpeg_irq = platform_get_irq(pdev, 0);
+	if (jpeg->reg.jpeg_irq < 0)
+		return jpeg->reg.jpeg_irq;
 
 	jpeg_handle = JPEG_Create_Handle();
-	if (!jpeg_handle) {
-		dev_err(dev, "fail to create handle !\n");
-		rtn = -ENOMEM;
-		goto handle_exit;
-	}
+	if (!jpeg_handle)
+		return -ENOMEM;
 	JPEG_Set_Context(jpeg_handle);
 	jpeg_handle->vdu_ahb_reg = jpeg->reg.vdu_ahb_reg;
-	jpeg_handle->jpeg_cfg_base = (uint32_t)jpeg->reg.jpeg_cfg_base;
+	jpeg_handle->jpeg_cfg_base = (__force uint32_t)jpeg->reg.jpeg_cfg_base;
 	jpeg_handle->vdu_jpeg_clk = jpeg->reg.vdu_jpeg_clk;
-
-	rtn = platform_get_irq(pdev, 0);
-	if (rtn < 0)
-		goto handle_exit;
-	jpeg->reg.jpeg_irq = rtn;
-	rtn = devm_request_irq(dev, jpeg->reg.jpeg_irq, JPEG_Irq_Handler, 0, pdev->name, jpeg);
-	if (rtn) {
-		dev_err(dev, "fail to request irq !\n");
-		goto handle_exit;
-	}
-
-	platform_set_drvdata(pdev, jpeg);
 	mutex_init(&jpeg_handle->jpeg_mutex);
-	rtn = mcjpeg_init();
-	if (rtn) {
-		dev_err(dev, "fail to init mcjpeg !\n");
-		goto init_exit;
+
+	/* Clock and reset, before an interrupt can come */
+	if (JPEG_Init()) {
+		rtn = -EIO;
+		goto err_handle;
 	}
+	rtn = request_irq(jpeg->reg.jpeg_irq, JPEG_Irq_Handler, 0, pdev->name, jpeg);
+	if (rtn)
+		goto err_clk;
+	platform_set_drvdata(pdev, jpeg);
 
-	jpeg->jpeg_debugfs_dir= debugfs_create_dir("jpeg", 0);
-	if (!jpeg->jpeg_debugfs_dir) {
-		dev_err(dev, "fail to create /sys/kernel/debug/jpeg !\n");
+	rtn = jpege_register(echnnum);
+	if (rtn)
+		goto err_irq;
+	if (CMPI_RegisterDevice(&mcjpeg_device)) {
+		rtn = -EBUSY;
+		goto err_mpp;
 	}
-	debugfs_create_x32("jpegpara", 0777, jpeg->jpeg_debugfs_dir, &jpeg_dbgfs_para);
-	debugfs_create_file("jpegctrl", S_IFREG | S_IRUGO, jpeg->jpeg_debugfs_dir, NULL, &jpeg_dbg_operations);
+	return 0;
 
-	return rtn;
-
-init_exit:
-	mcjpeg_exit();
-	mutex_destroy(&jpeg_handle->jpeg_mutex);
-handle_exit:
+err_mpp:
+	jpege_unregister();
+err_irq:
+	free_irq(jpeg->reg.jpeg_irq, jpeg);
+err_clk:
+	JPEG_Deinit();
+err_handle:
 	JPEG_Destroy_Handle();
-alloc_exit:
-	devm_kfree(&pdev->dev, jpeg);
-
+	JPEG_Set_Context(NULL);
 	return rtn;
 }
 
@@ -242,12 +169,14 @@ MODULE_DEVICE_TABLE(of, mc_jpeg_match);
 static void mc_jpeg_remove(struct platform_device *pdev)
 {
 	struct mc_jpeg *jpeg = platform_get_drvdata(pdev);
-	jpeg_context_t *jpeg_handle = JPEG_Get_Context();
 
-	mcjpeg_exit();
-	mutex_destroy(&jpeg_handle->jpeg_mutex);
+	CMPI_UnRegisterDevice(&mcjpeg_device);
+	jpege_unregister();
+	jpegd_exit();
+	free_irq(jpeg->reg.jpeg_irq, jpeg);
+	JPEG_Deinit();
 	JPEG_Destroy_Handle();
-	devm_kfree(&pdev->dev, jpeg);
+	JPEG_Set_Context(NULL);
 }
 
 static struct platform_driver mc_jpeg_driver = {
@@ -256,15 +185,21 @@ static struct platform_driver mc_jpeg_driver = {
 	.driver = {
 		.name = "mc_jpeg",
 		.of_match_table = mc_jpeg_match,
+		/* There is one codec, and its state is global */
+		.suppress_bind_attrs = true,
 	},
 };
 
-static int mc_jpeg_init(void)
+static int __init mc_jpeg_init(void)
 {
+	if (echnnum < 1 || echnnum > JPEGE_MAX_CHN) {
+		pr_err("jpeg: echnnum is %u, not 1 to %u\n", echnnum, JPEGE_MAX_CHN);
+		return -EINVAL;
+	}
 	return platform_driver_register(&mc_jpeg_driver);
 }
 
-static void mc_jpeg_exit(void)
+static void __exit mc_jpeg_exit(void)
 {
 	platform_driver_unregister(&mc_jpeg_driver);
 }
@@ -274,4 +209,3 @@ module_exit(mc_jpeg_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("Molchip JPEG driver");
 MODULE_ALIAS("jpeg module");
-

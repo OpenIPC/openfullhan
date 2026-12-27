@@ -17,8 +17,6 @@
 
 #include "mc_jpeg.h"
 
-extern int jpeg_dbgfs_para;//log level
-
 #define DBG_INF_ERR			(1)
 #define DBG_INF_INFO		(2)
 #define DBG_INF_DETAIL		(3)
@@ -81,7 +79,9 @@ void JPEG_SetReg4(uint32_t val);
 void JPEG_SetReg5(uint32_t val);
 void JPEG_SetReg6(uint32_t val);
 void JPEG_SetSTMAddr0(uint32_t STMAddr0);
+void JPEG_SetSTMAddr1(uint32_t STMAddr1);
 void JPEG_SetBuff0Size(uint32_t Buff0Size);
+void JPEG_SetBuff1Size(uint32_t Buff1Size);
 void JPEG_SetCurLumaOffset(uint32_t CurLumaOffset);
 void JPEG_SetCurChromaOffset(uint32_t CurChromaOffset);
 void JPEG_SetReg10(uint32_t val);
@@ -93,6 +93,8 @@ void JPEG_SetMbRateCtrl(uint32_t val);
 void JPEG_SetLumaQMem(uint32_t *LumaQTbl);
 void JPEG_SetChromaQMem(uint32_t *ChromaQTbl);
 void JPEG_SetQMem(void);
+void JPEG_MakeTables(uint32_t Qfactor, uint8_t *LumaQTbl, uint8_t *ChromaQTbl);
+void JPEG_Fix_ImgSize(uint32_t imgsize_ptr);
 void JPEG_SetDHTMem(void);
 void JPEG_SetHuffEnc(void);
 

@@ -133,7 +133,7 @@ void JPEG_MakeTables(uint32_t Qfactor, uint8_t *LumaQTbl, uint8_t *ChromaQTbl)
 	}
 }
 
-void JPEG_CfgLumaQTbl(uint8_t *LumaQTbl)
+static void JPEG_CfgLumaQTbl(uint8_t *LumaQTbl)
 {
 	int cnt = 0;
 	int x = 0, y = 0;
@@ -177,7 +177,7 @@ void JPEG_CfgLumaQTbl(uint8_t *LumaQTbl)
 	JPEG_SetLumaQMem((uint32_t *)LumaQuantTable);
 }
 
-void JPEG_CfgChromaQTbl(uint8_t *ChromaQTbl)
+static void JPEG_CfgChromaQTbl(uint8_t *ChromaQTbl)
 {
 	int cnt = 0;
 	int x = 0, y = 0;
@@ -221,7 +221,7 @@ void JPEG_CfgChromaQTbl(uint8_t *ChromaQTbl)
 	JPEG_SetChromaQMem((uint32_t *)ChromaQuantTable);
 }
 
-int JPEG_CheckEncParam(struct EncParam *Enc_Param)
+static int JPEG_CheckEncParam(struct EncParam *Enc_Param)
 {
 	int rtn = 0;
 
@@ -280,8 +280,8 @@ int JPEG_CheckEncParam(struct EncParam *Enc_Param)
 	}
 
 	d_printk(DBG_INF_DEBUG, "JPEG_CheckEncParam: Img_Roi(%d, %d)\n", Enc_Param->Img_Roi.W, Enc_Param->Img_Roi.H);
-	if (((Enc_Param->Img_Roi.X + ALIGN_TO(Enc_Param->Img_Roi.W, 16)) > Enc_Param->Img_Size.W) ||
-		((Enc_Param->Img_Roi.Y + ALIGN_TO(Enc_Param->Img_Roi.H, 16)) > Enc_Param->Img_Size.H)) {
+	if (((Enc_Param->Img_Roi.X + Enc_Param->Img_Roi.W) > Enc_Param->Img_Size.W) ||
+		((Enc_Param->Img_Roi.Y + Enc_Param->Img_Roi.H) > Enc_Param->Img_Size.H)) {
 		d_printk(DBG_INF_ERR, "JPEG_CheckEncParam Err: Img_Size(%d, %d), Img_Roi(%d, %d, %d, %d)\n",
 			Enc_Param->Img_Size.W, Enc_Param->Img_Size.H,
 			Enc_Param->Img_Roi.X, Enc_Param->Img_Roi.Y, Enc_Param->Img_Roi.W, Enc_Param->Img_Roi.H);
@@ -302,7 +302,7 @@ exit:
 	return rtn;
 }
 
-int JPEG_SetEncParam(struct EncParam *Enc_Param)
+static int JPEG_SetEncParam(struct EncParam *Enc_Param)
 {
 	int rtn = 0;
 	uint32_t reg = 0;
@@ -344,7 +344,7 @@ int JPEG_SetEncParam(struct EncParam *Enc_Param)
 		Height = Enc_Param->Img_Roi.H;
 	}
 	reg = Nf | (Enc_Param->EcsEn << 2) | (Colspctype << 4) | (Ns << 6) | (HdrEn << 8) |
-			(Enc_Param->ByteMode << 12) | (Enc_Param->DcmpEn << 15) | (ALIGN_TO(Height, 16) << 16);
+			(Enc_Param->ByteMode << 12) | (Enc_Param->DcmpEn << 15) | (Height << 16);
 	d_printk(DBG_INF_DEBUG, "JPEG_SetEncParam: reg1 = 0x%08x\n", reg);
 	JPEG_SetReg1(reg);
 
@@ -364,7 +364,7 @@ int JPEG_SetEncParam(struct EncParam *Enc_Param)
 	} else {
 		Width = Enc_Param->Img_Roi.W;
 	}
-	reg = Enc_Param->NRST | (ALIGN_TO(Width, 16) << 16);
+	reg = Enc_Param->NRST | (Width << 16);
 	d_printk(DBG_INF_DEBUG, "JPEG_SetEncParam: reg3 = 0x%08x\n", reg);
 	JPEG_SetReg3(reg);
 
@@ -407,10 +407,12 @@ int JPEG_SetEncParam(struct EncParam *Enc_Param)
 	//STMAddr0
 	d_printk(DBG_INF_DEBUG, "JPEG_SetEncParam: JPG_Addr = 0x%x\n", Enc_Param->JPG_Addr);
 	JPEG_SetSTMAddr0(Enc_Param->JPG_Addr);
+	JPEG_SetSTMAddr1(Enc_Param->JPG_Addr);
 
 	//Buff0Size
 	d_printk(DBG_INF_DEBUG, "JPEG_SetEncParam: JPG_BufSize = 0x%x\n", Enc_Param->JPG_BufSize);
 	JPEG_SetBuff0Size(Enc_Param->JPG_BufSize);
+	JPEG_SetBuff1Size(Enc_Param->JPG_BufSize);
 
 	//reg10
 	if (Enc_Param->ScanMode == 0) {
@@ -445,7 +447,7 @@ exit:
 	return rtn;
 }
 
-int JPEG_CheckDecParam(struct DecParam *Dec_Param)
+static int JPEG_CheckDecParam(struct DecParam *Dec_Param)
 {
 	int rtn = 0;
 
@@ -481,7 +483,7 @@ exit:
 	return rtn;
 }
 
-int JPEG_SetDecParam(struct DecParam *Dec_Param)
+static int JPEG_SetDecParam(struct DecParam *Dec_Param)
 {
 	int rtn = 0;
 	uint32_t reg = 0;
@@ -547,7 +549,7 @@ irqreturn_t JPEG_Irq_Handler(int irq, void *priv)
 	return IRQ_HANDLED;
 }
 
-int JPEG_Module_Reset(void)
+static int JPEG_Module_Reset(void)
 {
 	int rtn = 0;
 	jpeg_context_t *handle = JPEG_Get_Context();
@@ -575,7 +577,7 @@ exit:
 	return rtn;
 }
 
-void JPEG_Clk_Down(void)
+static void JPEG_Clk_Down(void)
 {
 	jpeg_context_t *handle = JPEG_Get_Context();
 
@@ -587,7 +589,7 @@ void JPEG_Clk_Down(void)
 	clk_disable_unprepare(handle->vdu_jpeg_clk);
 }
 
-int JPEG_Clk_On(void)
+static int JPEG_Clk_On(void)
 {
 	int rtn = 0;
 	jpeg_context_t *handle = JPEG_Get_Context();
@@ -697,12 +699,14 @@ int JPEG_Enc(struct EncParam *Enc_Param, uint32_t *JPG_Size)
 
 	mutex_lock(&handle->jpeg_mutex);
 	memcpy((void *)&EncPara, (void *)Enc_Param, sizeof(EncPara));
-	/*rtn = JPEG_Module_Reset();
+	//also ends a job that timed out
+	rtn = JPEG_Module_Reset();
 	if (rtn) {
 		d_printk(DBG_INF_ERR, "JPEG_Module_Reset fail !\n");
 		rtn = -1;
 		goto exit;
-	}*/
+	}
+	reinit_completion(&handle->irq_done);
 	JPEG_SetIntEnable();
 	rtn = JPEG_SetEncParam(&EncPara);
 	if (rtn) {
@@ -781,8 +785,7 @@ int JPEG_Dec_GetImgInfo(struct DecParam *Dec_Param, struct ImgInfo *img_info)
 	if ((Dec_Param->JPG_Addr == 0) || (Dec_Param->JPG_VirAddr == 0) || (Dec_Param->JPG_Size == 0)) {
 		d_printk(DBG_INF_ERR, "JPEG_Dec_GetImgInfo fail : JPG_Addr 0x%x, JPG_VirAddr 0x%x, JPG_Size 0x%x !\n",
 			Dec_Param->JPG_Addr, Dec_Param->JPG_VirAddr, Dec_Param->JPG_Size);
-		rtn = -1;
-		goto exit;
+		return -1;
 	}
 
 	memset((void *)&DecPara, 0x00, sizeof(DecPara));
@@ -804,7 +807,7 @@ int JPEG_Dec_GetImgInfo(struct DecParam *Dec_Param, struct ImgInfo *img_info)
 	while (ptr < (end - 5)) {
 		tag = read_short(&ptr);
 		len = read_short(&ptr);
-		if (tag == JPEG_FRAME_START) {
+		if ((tag == JPEG_FRAME_START) && ((end - ptr) >= 5)) {
 			found = 1;
 			break;
 		}
@@ -874,8 +877,7 @@ int JPEG_Unalign16_Dec_GetImgInfo(struct DecParam *Dec_Param, struct ImgInfo *im
 	if ((Dec_Param->JPG_Addr == 0) || (Dec_Param->JPG_VirAddr == 0) || (Dec_Param->JPG_Size == 0)) {
 		d_printk(DBG_INF_ERR, "JPEG_Unalign16_Dec_GetImgInfo fail : JPG_Addr 0x%x, JPG_VirAddr 0x%x, JPG_Size 0x%x !\n",
 			Dec_Param->JPG_Addr, Dec_Param->JPG_VirAddr, Dec_Param->JPG_Size);
-		rtn = -1;
-		goto exit;
+		return -1;
 	}
 
 	memset((void *)&DecPara, 0x00, sizeof(DecPara));
@@ -903,7 +905,7 @@ int JPEG_Unalign16_Dec_GetImgInfo(struct DecParam *Dec_Param, struct ImgInfo *im
 	while (ptr < (end - 5)) {
 		tag = read_short(&ptr);
 		len = read_short(&ptr);
-		if (tag == JPEG_FRAME_START) {
+		if ((tag == JPEG_FRAME_START) && ((end - ptr) >= 5)) {
 			found = 1;
 			break;
 		}
@@ -984,6 +986,7 @@ int JPEG_Dec(struct DecParam *Dec_Param)
 		goto exit;
 	}
 	msleep(1);
+	reinit_completion(&handle->irq_done);
 	JPEG_SetIntEnable();
 	rtn = JPEG_SetDecParam(&DecPara);
 	if (rtn) {
@@ -1034,6 +1037,7 @@ int JPEG_Unalign16_Dec(struct DecParam *Dec_Param)
 		rtn = -1;
 		goto exit;
 	}
+	reinit_completion(&handle->irq_done);
 	JPEG_SetIntEnable();
 	rtn = JPEG_SetDecParam(&DecPara);
 	if (rtn) {

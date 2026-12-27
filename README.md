@@ -208,7 +208,7 @@ to **Linux 7.3** (written against 7.3.11). It no longer builds on the SDK's 4.9.
 | `sys` | start and stop, binding, media clock, memory zones (`/dev/sys`) | same results as Molchip's `sys.ko` over 7500 random binds, unbinds, queries and sends |
 | `mc-vou` | HDMI/VGA and CVBS output | shows 16 video blocks, scaling and the SD output correctly |
 | `mc-vppu` | picture scaler | probes, loads and unloads |
-| `mc-jpeg` | JPEG codec | probes, loads and unloads |
+| `jpeg` | JPEG encoder and decoder (`/dev/jpeg`) | `libmpi` encodes and decodes: the same files and pictures as with Molchip's `jpeg.ko`, and the same results over 3500 random calls. When the stream buffer wraps, Molchip's can overwrite a file the user still holds; this one does not |
 | `vdu` | Wave5 video decoder (`/dev/vdu`) | `libmpi` decodes H.264 and H.265, one to four channels: the same frames as with Molchip's `vdu.ko`, bit for bit those of a software decoder; streams with B-frames lose some frames with both |
 | `mc-viu` | video input | probes, loads and unloads |
 | `tp28xx-ad` | TP28xx analogue front end | loads and unloads |
@@ -222,7 +222,7 @@ All of this was in qemu-bench's `fy01` machine only, not on hardware.
 The goal is Molchip's MPP interface, so that `libmpi` runs unchanged. `fybase`
 and `sys` are new code with the same interface as Molchip's, which came without
 source. `libmpi` decodes video with `mmz`, `fy_media`, `fybase`, `sys` and
-`vdu`. The rest of it does not run yet: the MPP side of the other drivers above,
+`vdu`, and does JPEG with `jpeg`. The rest of it does not run yet: the MPP side of the other drivers above,
 `media_process`, the `veu` encoder and others are still to be written.
 
 ```sh

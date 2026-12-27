@@ -15,7 +15,7 @@
 #include "jpeg_common.h"
 #include "jpeg_drv.h"
 
-uint32_t JPEG_REGREAD(uint32_t offset)
+static uint32_t JPEG_REGREAD(uint32_t offset)
 {
 	uint32_t base = 0;
 	jpeg_context_t *cxt = JPEG_Get_Context();
@@ -29,7 +29,7 @@ uint32_t JPEG_REGREAD(uint32_t offset)
 	return JPEG_ReadReg((base + offset));
 }
 
-void JPEG_REGWRITE(uint32_t offset, uint32_t val)
+static void JPEG_REGWRITE(uint32_t offset, uint32_t val)
 {
 	uint32_t base = 0;
 	jpeg_context_t *cxt = JPEG_Get_Context();
@@ -111,6 +111,11 @@ void JPEG_SetSTMAddr0(uint32_t STMAddr0)
 	JPEG_REGWRITE(JPEG_STM_ADDR0, STMAddr0);
 }
 
+void JPEG_SetSTMAddr1(uint32_t STMAddr1)
+{
+	JPEG_REGWRITE(JPEG_STM_ADDR1, STMAddr1);
+}
+
 void JPEG_SetCurLumaOffset(uint32_t CurLumaOffset)
 {
 	JPEG_REGWRITE(JPEG_REG8, CurLumaOffset);
@@ -129,6 +134,11 @@ void JPEG_SetReg10(uint32_t val)
 void JPEG_SetBuff0Size(uint32_t Buff0Size)
 {
 	JPEG_REGWRITE(JPEG_BUFF0_SIZE, Buff0Size);
+}
+
+void JPEG_SetBuff1Size(uint32_t Buff1Size)
+{
+	JPEG_REGWRITE(JPEG_BUFF1_SIZE, Buff1Size);
 }
 
 void JPEG_SetReg11(uint32_t val)
