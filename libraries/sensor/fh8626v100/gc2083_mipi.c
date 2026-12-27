@@ -11,8 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "gc2083-regs.h"
-#include "i2c.h"
+#include "gc2083-ctl.h"
 #include "isp/isp_enum.h"
 #include "isp/isp_func_def.h"
 #include "isp/isp_sensor_if.h"
@@ -21,16 +20,16 @@
 
 #define EXPORT __attribute__((visibility("default")))
 
-#define I2C_ADDR	0x37
-#define CHIP_ID		0x2083
+#define I2C_ADDR	GC2083_ADDR
+#define CHIP_ID		GC2083_ID
 #define WIDTH		1920
 #define HEIGHT		1080
-#define LINES		1125
-#define MARGIN		8
+#define LINES		GC2083_LINES
+#define MARGIN		GC2083_MARGIN
 #define MIN_LINES	1
-#define MAX_LINES	0x3fff
-#define MIN_GAIN	0x40
-#define MAX_GAIN	0x2502
+#define MAX_LINES	GC2083_MAX_LINES
+#define MIN_GAIN	GC2083_MIN_GAIN
+#define MAX_GAIN	GC2083_MAX_GAIN
 
 static FH_UINT32 format;
 static FH_UINT32 frame_lines;
@@ -53,12 +52,6 @@ static int fps_x2(FH_UINT32 fmt)
 	return 0;
 }
 
-static int write_pair(FH_UINT32 reg, FH_UINT32 val)
-{
-	return i2c_write16(reg, val >> 8) || i2c_write16(reg + 1, val & 0xff) ?
-	       -1 : 0;
-}
-
 static FH_SINT32 set_intt(FH_UINT32 intt)
 {
 	if (intt < MIN_LINES)
@@ -67,7 +60,7 @@ static FH_SINT32 set_intt(FH_UINT32 intt)
 		intt = frame_lines - MARGIN;
 	lines = intt;
 
-	return write_pair(0x0d03, intt);
+	return gc2083_write_intt(intt);
 }
 
 static FH_SINT32 get_intt(FH_UINT32 *intt)
@@ -76,69 +69,15 @@ static FH_SINT32 get_intt(FH_UINT32 *intt)
 	return 0;
 }
 
-/* U10.6: an analogue step, and the rest as the digital gain in front of it */
 static FH_SINT32 set_gain(FH_UINT32 val)
 {
-	static const struct {
-		FH_UINT16 gain;
-		/* d0, dc1, b8, b9, 155, 410 to 413, 414 to 417 */
-		FH_UINT8 reg[7];
-	} steps[] = {
-		{ 64, { 0x00, 0x00, 0x01, 0x00, 0x03, 0x11, 0x6f } },
-		{ 77, { 0x10, 0x00, 0x01, 0x0c, 0x03, 0x11, 0x6f } },
-		{ 92, { 0x01, 0x00, 0x01, 0x1a, 0x03, 0x11, 0x6f } },
-		{ 110, { 0x11, 0x00, 0x01, 0x2b, 0x03, 0x11, 0x6f } },
-		{ 128, { 0x02, 0x00, 0x02, 0x00, 0x03, 0x11, 0x6f } },
-		{ 154, { 0x12, 0x00, 0x02, 0x18, 0x03, 0x11, 0x6f } },
-		{ 186, { 0x03, 0x00, 0x02, 0x33, 0x03, 0x11, 0x6f } },
-		{ 223, { 0x13, 0x00, 0x03, 0x15, 0x03, 0x11, 0x6f } },
-		{ 266, { 0x04, 0x00, 0x04, 0x00, 0x03, 0x11, 0x6f } },
-		{ 323, { 0x14, 0x00, 0x04, 0xe0, 0x03, 0x11, 0x6f } },
-		{ 387, { 0x05, 0x00, 0x05, 0x26, 0x03, 0x11, 0x6f } },
-		{ 457, { 0x15, 0x00, 0x06, 0x2b, 0x03, 0x11, 0x6f } },
-		{ 544, { 0x44, 0x00, 0x08, 0x00, 0x03, 0x11, 0x6f } },
-		{ 653, { 0x54, 0x00, 0x09, 0x22, 0x03, 0x11, 0x6f } },
-		{ 784, { 0x45, 0x00, 0x0b, 0x0d, 0x03, 0x11, 0x6f } },
-		{ 914, { 0x55, 0x00, 0x0d, 0x16, 0x03, 0x11, 0x6f } },
-		{ 1078, { 0x04, 0x01, 0x10, 0x00, 0x19, 0x16, 0x6f } },
-		{ 1293, { 0x14, 0x01, 0x13, 0x04, 0x19, 0x16, 0x6f } },
-		{ 1541, { 0x24, 0x01, 0x16, 0x1a, 0x19, 0x16, 0x6f } },
-		{ 1849, { 0x34, 0x01, 0x1a, 0x2b, 0x19, 0x16, 0x6f } },
-		{ 2177, { 0x44, 0x01, 0x20, 0x00, 0x36, 0x18, 0x6f } },
-		{ 2612, { 0x54, 0x01, 0x26, 0x07, 0x36, 0x18, 0x6f } },
-		{ 3136, { 0x64, 0x01, 0x2c, 0x33, 0x36, 0x18, 0x6f } },
-		{ 3764, { 0x74, 0x01, 0x35, 0x17, 0x36, 0x18, 0x6f } },
-		{ 4504, { 0x84, 0x01, 0x35, 0x17, 0x64, 0x16, 0x72 } },
-		{ 5376, { 0x94, 0x01, 0x35, 0x17, 0x64, 0x16, 0x72 } },
-		{ 6656, { 0x85, 0x01, 0x35, 0x17, 0x64, 0x16, 0x72 } },
-		{ 7988, { 0x95, 0x01, 0x35, 0x17, 0x64, 0x16, 0x72 } },
-		{ 9474, { 0xa5, 0x01, 0x35, 0x17, 0x64, 0x16, 0x72 } },
-	};
-	unsigned int step = sizeof(steps) / sizeof(steps[0]) - 1, rest, i;
-	const FH_UINT8 *reg;
-
 	if (val < MIN_GAIN)
 		val = MIN_GAIN;
 	if (val > MAX_GAIN)
 		val = MAX_GAIN;
-	while (val < steps[step].gain)
-		step--;
-	rest = val * 64 / steps[step].gain;
-	reg = steps[step].reg;
 	gain = val;
 
-	/* 0x031d holds the gain's latch open around its high bits */
-	if (i2c_write16(0x00d0, reg[0]) || i2c_write16(0x031d, 0x2e) ||
-	    i2c_write16(0x0dc1, reg[1]) || i2c_write16(0x031d, 0x28) ||
-	    i2c_write16(0x00b8, reg[2]) || i2c_write16(0x00b9, reg[3]) ||
-	    i2c_write16(0x0155, reg[4]))
-		return -1;
-	for (i = 0; i < 8; i++)
-		if (i2c_write16(0x0410 + i, reg[5 + i / 4]))
-			return -1;
-
-	return i2c_write16(0x00b1, rest >> 6) ||
-	       i2c_write16(0x00b2, (rest & 0x3f) << 2) ? -1 : 0;
+	return gc2083_write_gain(val);
 }
 
 static FH_SINT32 get_gain(FH_UINT32 *val)
@@ -159,17 +98,14 @@ static FH_SINT32 set_frame_height(FH_UINT32 multiple)
 		total = MAX_LINES;
 	frame_lines = total;
 
-	return write_pair(0x0d41, total);
+	return gc2083_write_frame(total);
 }
 
 static FH_SINT32 set_flipmirror(FH_UINT32 stat)
 {
-	int val;
-
 	turned = stat & 3;
-	val = turned >> 1 | (turned & 1) << 1;
 
-	return i2c_write16(0x0015, val) || i2c_write16(0x0d15, val) ? -1 : 0;
+	return gc2083_write_turn(turned);
 }
 
 static FH_SINT32 get_flipmirror(FH_UINT32 *stat)
@@ -191,23 +127,13 @@ static FH_VOID reset(FH_VOID)
 
 static FH_SINT32 stream(int on)
 {
-	return i2c_write16(0x023e, on ? 0x99 : 0x00);
+	return gc2083_stream(on);
 }
 
 static FH_SINT32 deinit(FH_VOID)
 {
 	stream(0);
 	i2c_close();
-	return 0;
-}
-
-static FH_SINT32 write_mode(void)
-{
-	unsigned int i;
-
-	for (i = 0; i < sizeof(gc2083_regs) / sizeof(gc2083_regs[0]); i++)
-		if (i2c_write16(gc2083_regs[i][0], gc2083_regs[i][1]))
-			return -1;
 	return 0;
 }
 
@@ -230,7 +156,7 @@ static FH_SINT32 set_sns_fmt(int fmt)
 	format = fmt;
 
 	mipi_init(&mipi);
-	if (write_mode() || set_frame_height(1) || set_intt(lines) ||
+	if (gc2083_write_mode() || set_frame_height(1) || set_intt(lines) ||
 	    set_gain(gain) || set_flipmirror(turned))
 		return -1;
 	usleep(80000);
@@ -330,7 +256,7 @@ EXPORT struct isp_sensor_if *Sensor_Create(void)
 
 	if (!init()) {
 		usleep(10000);
-		id = i2c_read16(0x03f0) << 8 | i2c_read16(0x03f1);
+		id = gc2083_read_id();
 		i2c_close();
 	}
 	return id == CHIP_ID ? &gc2083 : NULL;

@@ -12,8 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "gc1054-regs.h"
-#include "i2c.h"
+#include "gc1054-ctl.h"
 #include "isp/isp_enum.h"
 #include "isp/isp_func_def.h"
 #include "isp/isp_sensor_if.h"
@@ -22,17 +21,16 @@
 
 #define EXPORT __attribute__((visibility("default")))
 
-#define I2C_ADDR	0x21
-#define CHIP_ID		0x1054
+#define I2C_ADDR	GC1054_ADDR
+#define CHIP_ID		GC1054_ID
 #define WIDTH		1280
 #define HEIGHT		720
-#define LINES_X_FPS	(746 * 30)
-#define VB_EXTRA	16
-#define MARGIN		5
-#define MIN_LINES	16
-#define MAX_LINES	(HEIGHT + 0xfff)
-#define MIN_GAIN	0x40
-#define MAX_GAIN	0x823
+#define LINES_X_FPS	GC1054_LINES_X_FPS
+#define MARGIN		GC1054_MARGIN
+#define MIN_LINES	GC1054_MIN_INTT
+#define MAX_LINES	GC1054_MAX_LINES
+#define MIN_GAIN	GC1054_MIN_GAIN
+#define MAX_GAIN	GC1054_MAX_GAIN
 
 static FH_UINT32 format;
 static FH_UINT32 frame_lines;
@@ -65,8 +63,7 @@ static FH_SINT32 set_intt(FH_UINT32 intt)
 		intt = frame_lines - MARGIN;
 	lines = intt;
 
-	return i2c_write(0xfe, 0) || i2c_write(0x03, intt >> 8) ||
-	       i2c_write(0x04, intt & 0xff) ? -1 : 0;
+	return gc1054_write_intt(intt);
 }
 
 static FH_SINT32 get_intt(FH_UINT32 *intt)
@@ -75,27 +72,15 @@ static FH_SINT32 get_intt(FH_UINT32 *intt)
 	return 0;
 }
 
-/* U10.6: an analogue step, and the rest as the digital gain in front of it */
 static FH_SINT32 set_gain(FH_UINT32 val)
 {
-	static const FH_UINT16 base[] = {
-		0x40, 0x5b, 0x7f, 0xb6, 0x101, 0x171, 0x203, 0x2e1, 0x407, 0x5d3,
-	};
-	unsigned int step = sizeof(base) / sizeof(base[0]) - 1, rest;
-	int ret;
-
 	if (val < MIN_GAIN)
 		val = MIN_GAIN;
 	if (val > MAX_GAIN)
 		val = MAX_GAIN;
-	while (val < base[step])
-		step--;
-	rest = val * 64 / base[step];
 	gain = val;
 
-	ret = i2c_write(0xfe, 1) || i2c_write(0xb6, step) ||
-	      i2c_write(0xb1, rest >> 6) || i2c_write(0xb2, (rest & 0x3f) << 2);
-	return i2c_write(0xfe, 0) || ret ? -1 : 0;
+	return gc1054_write_gain(val);
 }
 
 static FH_SINT32 get_gain(FH_UINT32 *val)
@@ -106,15 +91,11 @@ static FH_SINT32 get_gain(FH_UINT32 *val)
 
 static FH_SINT32 set_frame_lines(FH_UINT32 total)
 {
-	FH_UINT32 vb;
-
 	if (total > MAX_LINES)
 		total = MAX_LINES;
 	frame_lines = total;
-	vb = total - HEIGHT - VB_EXTRA;
 
-	return i2c_write(0xfe, 0) || i2c_write(0x07, vb >> 8 & 0xf) ||
-	       i2c_write(0x08, vb & 0xff) ? -1 : 0;
+	return gc1054_write_frame(total);
 }
 
 static FH_SINT32 set_frame_height(FH_UINT32 multiple)
@@ -126,16 +107,9 @@ static FH_SINT32 set_frame_height(FH_UINT32 multiple)
 
 static FH_SINT32 set_flipmirror(FH_UINT32 stat)
 {
-	int val;
-
-	if (i2c_write(0xfe, 0))
-		return -1;
-	val = i2c_read(0x17);
-	if (val < 0)
-		return -1;
 	turned = stat & 3;
 
-	return i2c_write(0x17, (val & 0xfc) | turned >> 1 | (turned & 1) << 1);
+	return gc1054_write_turn(turned);
 }
 
 static FH_SINT32 get_flipmirror(FH_UINT32 *stat)
@@ -157,8 +131,7 @@ static FH_VOID reset(FH_VOID)
 
 static FH_SINT32 stream(int on)
 {
-	return i2c_write(0xfe, 3) || i2c_write(0x10, on ? 0x90 : 0) ||
-	       i2c_write(0xfe, 0) ? -1 : 0;
+	return gc1054_stream(on);
 }
 
 static FH_SINT32 deinit(FH_VOID)
@@ -187,7 +160,7 @@ static FH_SINT32 set_sns_fmt(int fmt)
 	format = fmt;
 
 	mipi_init(&mipi);
-	if (i2c_write_all(gc1054_regs, sizeof(gc1054_regs) / 2) ||
+	if (gc1054_write_mode() ||
 	    set_frame_height(1) || set_intt(lines) || set_gain(gain) ||
 	    set_flipmirror(turned) || stream(1))
 		return -1;
@@ -285,7 +258,7 @@ EXPORT struct isp_sensor_if *Sensor_Create(void)
 
 	if (!init()) {
 		usleep(10000);
-		id = i2c_read(0xf0) << 8 | i2c_read(0xf1);
+		id = gc1054_read_id();
 		i2c_close();
 	}
 	return id == CHIP_ID ? &gc1054 : NULL;

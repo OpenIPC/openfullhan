@@ -12,8 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "sc1345-regs.h"
-#include "i2c.h"
+#include "sc1345-ctl.h"
 #include "isp/isp_enum.h"
 #include "isp/isp_func_def.h"
 #include "isp/isp_sensor_if.h"
@@ -22,16 +21,16 @@
 
 #define EXPORT __attribute__((visibility("default")))
 
-#define I2C_ADDR	0x30
-#define CHIP_ID		0xda23
+#define I2C_ADDR	SC1345_ADDR
+#define CHIP_ID		SC1345_ID
 #define WIDTH		1280
 #define HEIGHT		720
-#define LINES		750
+#define LINES		SC1345_LINES
 #define MARGIN		4
 #define MIN_LINES	1
-#define MAX_LINES	0x7fff
-#define MIN_GAIN	0x40
-#define MAX_GAIN	0x3f0
+#define MAX_LINES	SC1345_MAX_LINES
+#define MIN_GAIN	SC1345_MIN_GAIN
+#define MAX_GAIN	SC1345_MAX_GAIN
 #define BLACK_LEVEL	250	/* 12 bits, as in the stock tuning */
 
 static FH_UINT32 format;
@@ -55,13 +54,6 @@ static int fps_x2(FH_UINT32 fmt)
 	return 0;
 }
 
-static int write_pair(FH_UINT32 reg, FH_UINT32 val)
-{
-	return i2c_write16(reg, val >> 8) || i2c_write16(reg + 1, val & 0xff) ?
-	       -1 : 0;
-}
-
-/* The registers count half lines, above four bits that are not used */
 static FH_SINT32 set_intt(FH_UINT32 intt)
 {
 	if (intt < MIN_LINES)
@@ -70,8 +62,7 @@ static FH_SINT32 set_intt(FH_UINT32 intt)
 		intt = frame_lines - MARGIN;
 	lines = intt;
 
-	return i2c_write16(0x3e00, intt >> 11) ||
-	       write_pair(0x3e01, intt << 5 & 0xffff) ? -1 : 0;
+	return sc1345_write_intt(intt);
 }
 
 static FH_SINT32 get_intt(FH_UINT32 *intt)
@@ -80,30 +71,15 @@ static FH_SINT32 get_intt(FH_UINT32 *intt)
 	return 0;
 }
 
-/* U10.6: doublings in 0x3e08, and 32 steps to each in 0x3e09 */
 static FH_SINT32 set_gain(FH_UINT32 val)
 {
-	unsigned int shift = 0;
-	int ret;
-
 	if (val < MIN_GAIN)
 		val = MIN_GAIN;
 	if (val > MAX_GAIN)
 		val = MAX_GAIN;
-	while (val >> shift >= 2 * MIN_GAIN)
-		shift++;
 	gain = val;
 
-	if (i2c_write16(0x3e09, val >> (shift + 1)) ||
-	    i2c_write16(0x3e08, (4 << shift) - 1) ||
-	    i2c_write16(0x3e07, 0x80) || i2c_write16(0x3e06, 0x00))
-		return -1;
-
-	/* 0x3812 holds the analogue settings back until both are written */
-	ret = i2c_write16(0x3812, 0x00) ||
-	      i2c_write16(0x363a, val < 4 * MIN_GAIN ? 0x0c : 0x16) ||
-	      i2c_write16(0x3622, val < 8 * MIN_GAIN ? 0xc6 : 0xd6);
-	return i2c_write16(0x3812, 0x30) || ret ? -1 : 0;
+	return sc1345_write_gain(val);
 }
 
 static FH_SINT32 get_gain(FH_UINT32 *val)
@@ -124,19 +100,14 @@ static FH_SINT32 set_frame_height(FH_UINT32 multiple)
 		total = MAX_LINES;
 	frame_lines = total;
 
-	return write_pair(0x320e, total);
+	return sc1345_write_frame(total);
 }
 
 static FH_SINT32 set_flipmirror(FH_UINT32 stat)
 {
-	int val = i2c_read16(0x3221);
-
-	if (val < 0)
-		return -1;
 	turned = stat & 3;
 
-	return i2c_write16(0x3221, (val & 0x99) | (turned & 1 ? 0x60 : 0) |
-				   (turned & 2 ? 0x06 : 0));
+	return sc1345_write_turn(turned);
 }
 
 static FH_SINT32 get_flipmirror(FH_UINT32 *stat)
@@ -158,26 +129,13 @@ static FH_VOID reset(FH_VOID)
 
 static FH_SINT32 stream(int on)
 {
-	return i2c_write16(0x0100, on);
+	return sc1345_stream(on);
 }
 
 static FH_SINT32 deinit(FH_VOID)
 {
 	stream(0);
 	i2c_close();
-	return 0;
-}
-
-static FH_SINT32 write_mode(void)
-{
-	unsigned int i;
-
-	if (i2c_write16(0x0103, 0x01))
-		return -1;
-	usleep(2000);
-	for (i = 0; i < sizeof(sc1345_regs) / sizeof(sc1345_regs[0]); i++)
-		if (i2c_write16(sc1345_regs[i][0], sc1345_regs[i][1]))
-			return -1;
 	return 0;
 }
 
@@ -200,7 +158,7 @@ static FH_SINT32 set_sns_fmt(int fmt)
 	format = fmt;
 
 	mipi_init(&mipi);
-	if (write_mode() || set_frame_height(1) || set_intt(lines) ||
+	if (sc1345_write_mode() || set_frame_height(1) || set_intt(lines) ||
 	    set_gain(gain) || set_flipmirror(turned) || stream(1))
 		return -1;
 
@@ -299,7 +257,7 @@ EXPORT struct isp_sensor_if *Sensor_Create(void)
 
 	if (!init()) {
 		usleep(10000);
-		id = i2c_read16(0x3107) << 8 | i2c_read16(0x3108);
+		id = sc1345_read_id();
 		i2c_close();
 	}
 	return id == CHIP_ID ? &sc1345 : NULL;

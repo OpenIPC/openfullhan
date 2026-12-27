@@ -12,8 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "sc2336-regs.h"
-#include "i2c.h"
+#include "sc2336-ctl.h"
 #include "isp/isp_enum.h"
 #include "isp/isp_func_def.h"
 #include "isp/isp_sensor_if.h"
@@ -22,15 +21,15 @@
 
 #define EXPORT __attribute__((visibility("default")))
 
-#define CHIP_ID		0xcb3a
+#define CHIP_ID		SC2336_ID
 #define WIDTH		1920
 #define HEIGHT		1080
-#define LINES		1200
+#define LINES		SC2336_LINES
 #define MARGIN		4
 #define MIN_LINES	1
-#define MAX_LINES	0x7fff
-#define MIN_GAIN	0x40
-#define MAX_GAIN	0xfff
+#define MAX_LINES	SC2336_MAX_LINES
+#define MIN_GAIN	SC2336_MIN_GAIN
+#define MAX_GAIN	SC2336_MAX_GAIN
 #define BLACK_LEVEL	250
 
 static FH_UINT32 format;
@@ -55,13 +54,6 @@ static int fps_x2(FH_UINT32 fmt)
 	return 0;
 }
 
-static int write_pair(FH_UINT32 reg, FH_UINT32 val)
-{
-	return i2c_write16(reg, val >> 8) || i2c_write16(reg + 1, val & 0xff) ?
-	       -1 : 0;
-}
-
-/* Whole lines are above the low four bits */
 static FH_SINT32 set_intt(FH_UINT32 intt)
 {
 	if (intt > frame_lines - MARGIN)
@@ -70,8 +62,7 @@ static FH_SINT32 set_intt(FH_UINT32 intt)
 		intt = MIN_LINES;
 	lines = intt;
 
-	return i2c_write16(0x3e00, intt >> 12 & 0xf) ||
-	       write_pair(0x3e01, intt << 4 & 0xfff0) ? -1 : 0;
+	return sc2336_write_intt(intt);
 }
 
 static FH_SINT32 get_intt(FH_UINT32 *intt)
@@ -80,23 +71,15 @@ static FH_SINT32 get_intt(FH_UINT32 *intt)
 	return 0;
 }
 
-/* U10.6: analogue steps of 2, and the rest as the digital gain, 0x80 for 1 */
 static FH_SINT32 set_gain(FH_UINT32 val)
 {
-	static const FH_UINT8 steps[] = { 0x00, 0x08, 0x09, 0x0b, 0x0f, 0x1f };
-	unsigned int step = sizeof(steps) - 1;
-
 	if (val < MIN_GAIN)
 		val = MIN_GAIN;
 	if (val > MAX_GAIN)
 		val = MAX_GAIN;
-	while (val < (unsigned int)MIN_GAIN << step)
-		step--;
 	gain = val;
 
-	return i2c_write16(0x3e06, 0) ||
-	       i2c_write16(0x3e07, val * 2 >> step) ||
-	       i2c_write16(0x3e09, steps[step]) ? -1 : 0;
+	return sc2336_write_gain(val);
 }
 
 static FH_SINT32 get_gain(FH_UINT32 *val)
@@ -117,15 +100,14 @@ static FH_SINT32 set_frame_height(FH_UINT32 multiple)
 		total = MAX_LINES;
 	frame_lines = total;
 
-	return write_pair(0x320e, total);
+	return sc2336_write_frame(total);
 }
 
 static FH_SINT32 set_flipmirror(FH_UINT32 stat)
 {
 	turned = stat & 3;
 
-	return i2c_write16(0x3221, (turned & 1 ? 0x60 : 0) |
-				   (turned & 2 ? 0x06 : 0));
+	return sc2336_write_turn(turned);
 }
 
 static FH_SINT32 get_flipmirror(FH_UINT32 *stat)
@@ -147,26 +129,13 @@ static FH_VOID reset(FH_VOID)
 
 static FH_SINT32 stream(int on)
 {
-	return i2c_write16(0x0100, on);
+	return sc2336_stream(on);
 }
 
 static FH_SINT32 deinit(FH_VOID)
 {
 	stream(0);
 	i2c_close();
-	return 0;
-}
-
-static FH_SINT32 write_mode(void)
-{
-	unsigned int i;
-
-	if (i2c_write16(0x0103, 1))
-		return -1;
-	usleep(2000);
-	for (i = 0; i < sizeof(sc2336_regs) / sizeof(sc2336_regs[0]); i++)
-		if (i2c_write16(sc2336_regs[i][0], sc2336_regs[i][1]))
-			return -1;
 	return 0;
 }
 
@@ -190,7 +159,7 @@ static FH_SINT32 set_sns_fmt(int fmt)
 	format = fmt;
 
 	mipi_init(&mipi);
-	if (write_mode() || set_frame_height(1) || set_intt(lines) ||
+	if (sc2336_write_mode() || set_frame_height(1) || set_intt(lines) ||
 	    set_gain(gain) || set_flipmirror(turned) || stream(1))
 		return -1;
 
@@ -291,7 +260,7 @@ EXPORT struct isp_sensor_if *Sensor_Create(void)
 		if (init())
 			break;
 		usleep(10000);
-		id = i2c_read16(0x3107) * 256 + i2c_read16(0x3108);
+		id = sc2336_read_id();
 		i2c_close();
 		if (id == CHIP_ID)
 			return &sc2336;
