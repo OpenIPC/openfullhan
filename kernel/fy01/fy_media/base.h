@@ -1,28 +1,20 @@
-#ifndef _HIMEDIA_BASE_H_
-#define _HIMEDIA_BASE_H_
+#ifndef _FYMEDIA_BASE_H_
+#define _FYMEDIA_BASE_H_
 
-#include "himedia.h"
+#include "fymedia.h"
 
-int    himedia_bus_init(void);
-void   himedia_bus_exit(void);
+int    fymedia_bus_init(void);
+void   fymedia_bus_exit(void);
 
-#if 0
-struct device *himedia_device_register(struct class *class,
-		dev_t devt, const char *name);
 
-void himedia_device_unregister(struct class *class, dev_t devt);
+int fymedia_device_register(struct fymedia_device *pdev);
 
-#else
+void fymedia_device_unregister(struct fymedia_device *pdev);
 
-int himedia_device_register(struct himedia_device *pdev);
 
-void himedia_device_unregister(struct himedia_device *pdev);
+struct fymedia_driver *fymedia_driver_register(const char *name,
+        struct module *owner,  struct fymedia_ops *ops);
 
-#endif
-
-struct himedia_driver *himedia_driver_register(const char *name,
-        struct module *owner,  struct himedia_ops *ops);
-
-void himedia_driver_unregister(struct himedia_driver *pdrv);
+void fymedia_driver_unregister(struct fymedia_driver *pdrv);
 
 #endif

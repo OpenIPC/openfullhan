@@ -25,11 +25,11 @@
 
 #include <linux/seq_file.h>
 
-#define HIL_MMZ_NAME_LEN 32
+#define FYL_MMZ_NAME_LEN 32
 #define	CACHE_LINE_SIZE (0x20)
 
-struct hil_media_memory_zone {
-	char name[HIL_MMZ_NAME_LEN+1];
+struct fyl_media_memory_zone {
+	char name[FYL_MMZ_NAME_LEN+1];
 
 	unsigned long gfp;
 
@@ -38,7 +38,6 @@ struct hil_media_memory_zone {
 
 	struct list_head list;
 
-	unsigned char *bitmap;
 	struct list_head mmb_list;
 	
 	unsigned int alloc_type;
@@ -46,18 +45,16 @@ struct hil_media_memory_zone {
 
 	void (*destructor)(const void *);
 };
-typedef struct hil_media_memory_zone hil_mmz_t;
+typedef struct fyl_media_memory_zone fyl_mmz_t;
 
-#define HIL_MMZ_FMT_S "PHYS(0x%08lX, 0x%08lX), GFP=%lu, nBYTES=%luKB,	NAME=\"%s\""
-#define hil_mmz_fmt_arg(p) (p)->phys_start,(p)->phys_start+(p)->nbytes-1,(p)->gfp,(p)->nbytes/SZ_1K,(p)->name
+#define FYL_MMZ_FMT_S "PHYS(0x%08lX, 0x%08lX), GFP=%lu, nBYTES=%luKB,	NAME=\"%s\""
+#define fyl_mmz_fmt_arg(p) (p)->phys_start,(p)->phys_start+(p)->nbytes-1,(p)->gfp,(p)->nbytes/SZ_1K,(p)->name
 
-#define HIL_MMB_NAME_LEN 16
-struct hil_media_memory_block {
-	#ifndef MMZ_V2_SUPPORT
+#define FYL_MMB_NAME_LEN 16
+struct fyl_media_memory_block {
 	unsigned int id;
-	#endif
-	char name[HIL_MMB_NAME_LEN+1];
-	struct hil_media_memory_zone *zone;
+	char name[FYL_MMB_NAME_LEN+1];
+	struct fyl_media_memory_zone *zone;
 	struct list_head list;
 
 	unsigned long phys_addr;
@@ -71,25 +68,20 @@ struct hil_media_memory_block {
 	int phy_ref;
 	int map_ref;
 };
-typedef struct hil_media_memory_block hil_mmb_t;
+typedef struct fyl_media_memory_block fyl_mmb_t;
 
-#define hil_mmb_kvirt(p)	({hil_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->kvirt;})
-#define hil_mmb_phys(p)		({hil_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->phys_addr;})
-#define hil_mmb_length(p)	({hil_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->length;})
-#define hil_mmb_name(p)		({hil_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->name;})
-#define hil_mmb_zone(p)		({hil_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->zone;})
+#define fyl_mmb_kvirt(p)	({fyl_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->kvirt;})
+#define fyl_mmb_phys(p)		({fyl_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->phys_addr;})
+#define fyl_mmb_length(p)	({fyl_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->length;})
+#define fyl_mmb_name(p)		({fyl_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->name;})
+#define fyl_mmb_zone(p)		({fyl_mmb_t *__mmb=(p); BUG_ON(__mmb==NULL); __mmb->zone;})
 
-#define HIL_MMB_MAP2KERN	(1<<0)
-#define HIL_MMB_MAP2KERN_CACHED	(1<<1)
-#define HIL_MMB_RELEASED	(1<<2)
+#define FYL_MMB_MAP2KERN	(1<<0)
+#define FYL_MMB_MAP2KERN_CACHED	(1<<1)
+#define FYL_MMB_RELEASED	(1<<2)
 
-#ifdef MMZ_V2_SUPPORT
-#define HIL_MMB_FMT_S "phys(0x%08lX, 0x%08lX), kvirt=0x%p, flags=0x%08lX, length=%luKB,    name=\"%s\""
-#define hil_mmb_fmt_arg(p) (p)->phys_addr,mmz_grain_align((p)->phys_addr+(p)->length)-1,(p)->kvirt,(p)->flags,(p)->length/SZ_1K,(p)->name
-#else
-#define HIL_MMB_FMT_S "phys(0x%08lX, 0x%08lX), kvirt=0x%p, flags=0x%08lX, length=%luKB,	name=\"%s\""
-#define hil_mmb_fmt_arg(p) (p)->phys_addr,mmz_grain_align((p)->phys_addr+(p)->length)-1,(p)->kvirt,(p)->flags,(p)->length/SZ_1K,(p)->name
-#endif
+#define FYL_MMB_FMT_S "phys(0x%08lX, 0x%08lX), kvirt=0x%p, flags=0x%08lX, length=%luKB,	name=\"%s\""
+#define fyl_mmb_fmt_arg(p) (p)->phys_addr,mmz_grain_align((p)->phys_addr+(p)->length)-1,(p)->kvirt,(p)->flags,(p)->length/SZ_1K,(p)->name
 
 #define DEFAULT_ALLOC 0
 #define SLAB_ALLOC 1
@@ -102,58 +94,50 @@ typedef struct hil_media_memory_block hil_mmb_t;
  * APIs
  */
 
-extern hil_mmz_t *hil_mmz_create(const char *name, unsigned long gfp, unsigned long phys_start, 
+extern fyl_mmz_t *fyl_mmz_create(const char *name, unsigned long gfp, unsigned long phys_start, 
 			unsigned long nbytes);
-extern hil_mmz_t *hil_mmz_create_v2(const char *name, unsigned long gfp, unsigned long phys_start, 
+extern fyl_mmz_t *fyl_mmz_create_v2(const char *name, unsigned long gfp, unsigned long phys_start, 
 			unsigned long nbytes,  unsigned int alloc_type, unsigned long block_align);	
 					
-extern int hil_mmz_destroy(hil_mmz_t *zone);
+extern int fyl_mmz_destroy(fyl_mmz_t *zone);
 
-extern int hil_mmz_register(hil_mmz_t *zone);
-extern int hil_mmz_unregister(hil_mmz_t *zone);
-extern hil_mmz_t *hil_mmz_find(unsigned long gfp, const char *mmz_name);
+extern int fyl_mmz_register(fyl_mmz_t *zone);
+extern int fyl_mmz_unregister(fyl_mmz_t *zone);
+extern fyl_mmz_t *fyl_mmz_find(unsigned long gfp, const char *mmz_name);
 
-extern hil_mmb_t *hil_mmb_alloc(const char *name, unsigned long size, unsigned long align, 
+extern fyl_mmb_t *fyl_mmb_alloc(const char *name, unsigned long size, unsigned long align, 
 		unsigned long gfp, const char *mmz_name);
-extern hil_mmb_t *hil_mmb_alloc_v2(const char *name, unsigned long size, unsigned long align, 
+extern fyl_mmb_t *fyl_mmb_alloc_v2(const char *name, unsigned long size, unsigned long align, 
 		unsigned long gfp, const char *mmz_name, unsigned int order);		
 		
-extern int hil_mmb_free(hil_mmb_t *mmb);
-extern hil_mmb_t *hil_mmb_getby_phys(unsigned long addr);
-extern hil_mmb_t *hil_mmb_getby_phys_2(unsigned long addr, unsigned long *Outoffset);
-extern hil_mmb_t *hil_mmb_getby_kvirt(void *virt);
+extern int fyl_mmb_free(fyl_mmb_t *mmb);
+extern fyl_mmb_t *fyl_mmb_getby_phys(unsigned long addr);
+extern fyl_mmb_t *fyl_mmb_getby_phys_2(unsigned long addr, unsigned long *Outoffset);
+extern fyl_mmb_t *fyl_mmb_getby_kvirt(void *virt);
 
-extern hil_mmb_t *hil_mmb_alloc_in(const char *name, unsigned long size, unsigned long align, 
-		hil_mmz_t *_user_mmz);
-extern hil_mmb_t *hil_mmb_alloc_in_v2(const char *name, unsigned long size, unsigned long align, 
-		hil_mmz_t *_user_mmz, unsigned int order);		
+extern fyl_mmb_t *fyl_mmb_alloc_in(const char *name, unsigned long size, unsigned long align, 
+		fyl_mmz_t *_user_mmz);
+extern fyl_mmb_t *fyl_mmb_alloc_in_v2(const char *name, unsigned long size, unsigned long align, 
+		fyl_mmz_t *_user_mmz, unsigned int order);		
 		
 
-#define hil_mmb_freeby_phys(phys_addr) hil_mmb_free(hil_mmb_getby_phys(phys_addr))
-#define hil_mmb_freeby_kvirt(kvirt) hil_mmb_free(hil_mmb_getby_kvirt(kvirt))
+#define fyl_mmb_freeby_phys(phys_addr) fyl_mmb_free(fyl_mmb_getby_phys(phys_addr))
+#define fyl_mmb_freeby_kvirt(kvirt) fyl_mmb_free(fyl_mmb_getby_kvirt(kvirt))
 
-extern void* hil_mmb_map2kern(hil_mmb_t *mmb);
-extern void* hil_mmb_map2kern_cached(hil_mmb_t *mmb);
-extern int hil_mmb_flush_dcache_byaddr(void *kvirt, unsigned long phys_addr, unsigned long length);
-extern int hil_mmb_invalid_cache_byaddr(void *kvirt, unsigned long phys_addr, unsigned long length);
+extern void* fyl_mmb_map2kern(fyl_mmb_t *mmb);
+extern void* fyl_mmb_map2kern_cached(fyl_mmb_t *mmb);
+extern int fyl_mmb_flush_dcache_byaddr(void *kvirt, unsigned long phys_addr, unsigned long length);
+extern int fyl_mmb_invalid_cache_byaddr(void *kvirt, unsigned long phys_addr, unsigned long length);
 
-extern int hil_mmb_unmap(hil_mmb_t *mmb);
-extern int hil_mmb_get(hil_mmb_t *mmb);
-extern int hil_mmb_put(hil_mmb_t *mmb);
+extern int fyl_mmb_unmap(fyl_mmb_t *mmb);
+extern int fyl_mmb_get(fyl_mmb_t *mmb);
+extern int fyl_mmb_put(fyl_mmb_t *mmb);
 
-#ifdef MMZ_V2_SUPPORT
-extern int hil_mmb_force_put(hil_mmb_t *mmb);
-#endif
-
-/* helper micros */
-
-extern unsigned long hil_strtoul_ex(const char *s, char **ep, unsigned int base);
+extern int fyl_mmz_get_zone_names(char *names[], int max);
 
 /* for mmz userdev */
 int mmz_userdev_init(void);
 void mmz_userdev_exit(void);
-int mmz_flush_dcache_all(void);
-extern int mmz_read_proc(struct seq_file *sfile);
 
 #endif
 

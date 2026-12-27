@@ -18,35 +18,18 @@
 *
 */
 
+#include <linux/fs.h>
 #include <linux/kernel.h>
-#include <linux/version.h>
-#include <linux/module.h>
-#include <linux/types.h>
-#include <linux/errno.h>
-#include <linux/fcntl.h>
+#include <linux/list.h>
+#include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
-#include <linux/miscdevice.h>
-#include <linux/proc_fs.h>
-#include <linux/device.h>
-#include <linux/fs.h>
-#include <linux/slab.h>
-#include <linux/init.h>
-#include <linux/delay.h>
-#include <linux/interrupt.h>
-#include <linux/ioport.h>
-#include <linux/spinlock.h>
-#include <linux/vmalloc.h>
-#include <linux/string.h>
-#include <linux/list.h>
-#include <linux/time.h>
+#include <linux/module.h>
 #include <linux/sched.h>
-#include <linux/dma-mapping.h>
-
-#include <asm/uaccess.h>
-#include <mach/io.h>
-#include <asm/io.h>
-//#include <asm/system.h>
+#include <linux/semaphore.h>
+#include <linux/slab.h>
+#include <linux/smp.h>
+#include <linux/uaccess.h>
 #include <asm/cacheflush.h>
 
 #include "media-mem.h"
@@ -62,62 +45,49 @@ struct mmz_userdev_info {
 	struct list_head list;
 };
 
-static int mmz_flush_dcache_mmb_dirty(struct dirty_area *p_area)
+/*
+ * Clean and invalidate a user mapping of this file. The caller may have
+ * unmapped it behind our back, so look before touching it.
+ */
+static int mmz_flush_user_range(struct file *file, unsigned long start, unsigned long size)
 {
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned int ua_flags;
+	int ret = -EFAULT;
 
-	if (p_area == NULL)
-		return -EINVAL;
+	if (!size)
+		return 0;
 
-	/*flush l1 cache, use vir addr*/	
-     __cpuc_flush_dcache_area((void *)p_area->dirty_virt_start,p_area->dirty_size);
-
-#if defined(CONFIG_CACHE_HIL2V200) || defined(CONFIG_CACHE_L2X0)
-	/*flush l2 cache, use paddr*/
-	outer_flush_range(p_area->dirty_phys_start,
-			p_area->dirty_phys_start + p_area->dirty_size);
-#endif
-
-
-	return 0;
-}
-
-static int mmz_flush_dcache_mmb(struct mmb_info *pmi)
-{
-	hil_mmb_t *mmb;
-
-	if (pmi == NULL)
-		return -EINVAL;
-
-	mmb = pmi->mmb;
-	if (mmb == NULL || pmi->map_cached == 0){
-		printk("%s->%d,error!\n", __func__,__LINE__);
-		return -EINVAL;
+	mmap_read_lock(mm);
+	vma = vma_lookup(mm, start);
+	if (vma && vma->vm_file == file && size <= vma->vm_end - start) {
+		ua_flags = uaccess_save_and_enable();
+		__cpuc_flush_dcache_area((void *)start, size);
+		uaccess_restore(ua_flags);
+		ret = 0;
 	}
+	mmap_read_unlock(mm);
 
-	/*flush l1 cache, use vir addr*/	
-    __cpuc_flush_dcache_area(pmi->mapped, (size_t)pmi->size);
-
-#if defined(CONFIG_CACHE_HIL2V200) || defined(CONFIG_CACHE_L2X0)
-	/*flush l2 cache, use paddr*/
-	outer_flush_range(mmb->phys_addr,mmb->phys_addr + mmb->length);
-#endif
-
-	return 0;
+	return ret;
 }
 
-/*this function must not called with local irq disabled. because on_each_cpu 
-  marco will raise ipi interrupt. */
-int mmz_flush_dcache_all(void)
+static int mmz_flush_dcache_mmb(struct file *file, struct mmb_info *pmi)
 {
-#ifdef CONFIG_SMP
-	on_each_cpu((smp_call_func_t)__cpuc_flush_kern_all, NULL, 1);
-#else
+	if (!pmi->mapped || !pmi->map_cached)
+		return -EINVAL;
+
+	return mmz_flush_user_range(file, (unsigned long)pmi->mapped, pmi->size);
+}
+
+static void mmz_flush_cpu(void *unused)
+{
 	__cpuc_flush_kern_all();
-#endif
+}
 
-    outer_flush_all();
-
-	return 0;
+static void mmz_flush_dcache_all(void)
+{
+	on_each_cpu(mmz_flush_cpu, NULL, 1);
 }
 
 static int mmz_userdev_open(struct inode *inode, struct file *file)
@@ -131,7 +101,6 @@ static int mmz_userdev_open(struct inode *inode, struct file *file)
 	}
 	pmu->pid = current->pid;
 	pmu->mmap_pid = 0;
-	//init_MUTEX(&pmu->sem);
     sema_init(&pmu->sem, 1);
 	INIT_LIST_HEAD(&pmu->list);
 
@@ -145,33 +114,34 @@ static int ioctl_mmb_alloc(struct file *file, unsigned int iocmd,
 {
 	struct mmz_userdev_info *pmu = file->private_data;
 	struct mmb_info *new_mmbinfo;
-	hil_mmb_t *mmb;
+	fyl_mmb_t *mmb;
 
-	mmb = hil_mmb_alloc(pmi->mmb_name, pmi->size, pmi->align, pmi->gfp, 
+	mmb = fyl_mmb_alloc(pmi->mmb_name, pmi->size, pmi->align, pmi->gfp, 
         pmi->mmz_name);
 	if(mmb ==NULL) {
-		error("hil_mmb_alloc(%s, %lu, 0x%08lX, %lu, %s) failed!\n", 
+		error("fyl_mmb_alloc(%s, %lu, 0x%08lX, %lu, %s) failed!\n", 
 				pmi->mmb_name, pmi->size, pmi->align, pmi->gfp, pmi->mmz_name);
 		return -ENOMEM;
 	}
 
 	new_mmbinfo = kmalloc(sizeof(*new_mmbinfo), GFP_KERNEL);
 	if(new_mmbinfo ==NULL) {
-		hil_mmb_free(mmb);
+		fyl_mmb_free(mmb);
 		error("alloc mmb_info failed!\n");
 		return -ENOMEM;
 	}
 
 	memcpy(new_mmbinfo, pmi, sizeof(*new_mmbinfo));
-	new_mmbinfo->phys_addr = hil_mmb_phys(mmb);
+	new_mmbinfo->phys_addr = fyl_mmb_phys(mmb);
 	new_mmbinfo->mmb = mmb;
 	new_mmbinfo->prot = PROT_READ;
 	new_mmbinfo->flags = MAP_SHARED;
+	new_mmbinfo->mapped = NULL;
 	list_add_tail(&new_mmbinfo->list, &pmu->list);
 
 	pmi->phys_addr = new_mmbinfo->phys_addr;
 
-	hil_mmb_get(mmb);
+	fyl_mmb_get(mmb);
 
 	return 0;
 }
@@ -180,32 +150,33 @@ static int ioctl_mmb_alloc_v2(struct file *file, unsigned int iocmd, struct mmb_
 {
 	struct mmz_userdev_info *pmu = file->private_data;
 	struct mmb_info *new_mmbinfo;
-	hil_mmb_t *mmb;
+	fyl_mmb_t *mmb;
 
-	mmb = hil_mmb_alloc_v2(pmi->mmb_name, pmi->size, pmi->align, pmi->gfp, pmi->mmz_name, pmi->order);
+	mmb = fyl_mmb_alloc_v2(pmi->mmb_name, pmi->size, pmi->align, pmi->gfp, pmi->mmz_name, pmi->order);
 	if(mmb ==NULL) {
-		error("hil_mmb_alloc(%s, %lu, 0x%08lX, %lu, %s) failed!\n", 
+		error("fyl_mmb_alloc(%s, %lu, 0x%08lX, %lu, %s) failed!\n", 
 				pmi->mmb_name, pmi->size, pmi->align, pmi->gfp, pmi->mmz_name);
 		return -ENOMEM;
 	}
 
 	new_mmbinfo = kmalloc(sizeof(*new_mmbinfo), GFP_KERNEL);
 	if(new_mmbinfo ==NULL) {
-		hil_mmb_free(mmb);
+		fyl_mmb_free(mmb);
 		error("alloc mmb_info failed!\n");
 		return -ENOMEM;
 	}
 
 	memcpy(new_mmbinfo, pmi, sizeof(*new_mmbinfo));
-	new_mmbinfo->phys_addr = hil_mmb_phys(mmb);
+	new_mmbinfo->phys_addr = fyl_mmb_phys(mmb);
 	new_mmbinfo->mmb = mmb;
 	new_mmbinfo->prot = PROT_READ;
 	new_mmbinfo->flags = MAP_SHARED;
+	new_mmbinfo->mapped = NULL;
 	list_add_tail(&new_mmbinfo->list, &pmu->list);
 
 	pmi->phys_addr = new_mmbinfo->phys_addr;
 
-	hil_mmb_get(mmb);
+	fyl_mmb_get(mmb);
 
 	return 0;
 }
@@ -216,12 +187,10 @@ static struct mmb_info* get_mmbinfo(unsigned long addr, struct mmz_userdev_info 
 
 	list_for_each_entry(p, &pmu->list, list) {
 		if(p->phys_addr ==addr)
-			break;
+			return p;
 	}
-	if( &p->list == &pmu->list)
-		return NULL;
 
-	return p;
+	return NULL;
 }
 
 static struct mmb_info* get_mmbinfo_safe(unsigned long addr, struct mmz_userdev_info *pmu)
@@ -245,8 +214,8 @@ static int _usrdev_mmb_free(struct mmb_info *p)
 	int ret = 0;
 
 	list_del(&p->list);
-	hil_mmb_put(p->mmb);
-	ret = hil_mmb_free(p->mmb);
+	fyl_mmb_put(p->mmb);
+	ret = fyl_mmb_free(p->mmb);
 	kfree(p);
 
 	return ret;
@@ -295,7 +264,7 @@ static int ioctl_mmb_user_remap(struct file *file, unsigned int iocmd,
 	struct mmz_userdev_info *pmu = file->private_data;
 	struct mmb_info *p;
 
-	unsigned long addr, len, prot, flags, pgoff, populate;
+	unsigned long addr, len, prot, flags;
 
 	if ( (p=get_mmbinfo_safe(pmi->phys_addr, pmu)) ==NULL)
 		return -EPERM;
@@ -311,7 +280,7 @@ static int ioctl_mmb_user_remap(struct file *file, unsigned int iocmd,
 		p->map_ref++;
 		p->mmb_ref++;
 
-		hil_mmb_get(p->mmb);
+		fyl_mmb_get(p->mmb);
 
 		pmi->mapped = p->mapped;
 
@@ -323,13 +292,6 @@ static int ioctl_mmb_user_remap(struct file *file, unsigned int iocmd,
 
 	addr = 0;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0)
-    pgoff = p->phys_addr >> PAGE_SHIFT;
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(3, 10, 0)
-	pgoff = p->phys_addr;
-#else
-    pgoff = p->phys_addr >> PAGE_SHIFT;
-#endif
 
 	len = PAGE_ALIGN(p->size);
 
@@ -339,33 +301,18 @@ static int ioctl_mmb_user_remap(struct file *file, unsigned int iocmd,
 		prot = p->prot;
 	if(flags ==0)
 		flags = p->flags;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 0)
-    down_write(&current->mm->mmap_sem);
-#endif
 	pmu->mmap_pid = current->pid;
 	p->map_cached = cached;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0)
-    addr = do_mmap_pgoff(file, addr, len, prot, flags, pgoff);
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(3, 10, 0)
-	addr = do_mmap(file, addr, len, prot, flags, pgoff);
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 0)
-	addr = do_mmap_pgoff(file, addr, len, prot, flags, pgoff, &populate);
-#else
 
-    pgoff = p->phys_addr;
-    addr  = vm_mmap(file, addr, len, prot, flags, pgoff);
-#endif
+	addr = vm_mmap(file, addr, len, prot, flags, p->phys_addr);
 
 	pmu->mmap_pid = 0;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 0)
-	up_write(&current->mm->mmap_sem);
-#endif
 
 	if(IS_ERR_VALUE(addr)) {
 		error("vm_mmap(file, 0, %lu, 0x%08lX, 0x%08lX, 0x%08lX) return 0x%08lX\n", 
-				len, prot, flags, pgoff, addr);
+				len, prot, flags, p->phys_addr, addr);
 		return addr;
 	}
 
@@ -376,7 +323,7 @@ static int ioctl_mmb_user_remap(struct file *file, unsigned int iocmd,
 	p->map_ref++;
 	p->mmb_ref++;
 
-	hil_mmb_get(p->mmb);
+	fyl_mmb_get(p->mmb);
 
 	pmi->mapped = p->mapped;
 
@@ -407,7 +354,7 @@ static int ioctl_mmb_user_unmap(struct file *file, unsigned int iocmd,
 
 	p->map_ref--;
 	p->mmb_ref--;
-	hil_mmb_put(p->mmb);
+	fyl_mmb_put(p->mmb);
 
 	if(p->map_ref >0)
 		return 0;
@@ -415,31 +362,13 @@ static int ioctl_mmb_user_unmap(struct file *file, unsigned int iocmd,
 	addr = (unsigned long)p->mapped;
 	len  = PAGE_ALIGN(p->size);
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,18,0)
-    down_write(&current->mm->mmap_sem);
-#endif
 
-    /* todo，解除映射前，手动刷cache */
-    if (p->map_cached){
-        __cpuc_flush_dcache_area((void *)addr, (size_t)len);
-#if defined(CONFIG_CACHE_HIL2V200) || defined(CONFIG_CACHE_L2X0)
-        /* flush without clean */
-        //dmac_map_area(mmb->kvirt, mmb->length, DMA_TO_DEVICE);
-        outer_flush_range(p->phys_addr, p->phys_addr + len);
-#endif
-    }
-    //ret = vm_munmap(current->mm, addr, len);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,18,0)
-	ret = do_munmap(current->mm, addr, len);
-#else
-    ret = vm_munmap( addr, len);
-#endif
+	if (p->map_cached)
+		mmz_flush_user_range(file, addr, len);
+	ret = vm_munmap(addr, len);
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,18,0)
-	up_write(&current->mm->mmap_sem);
-#endif
 
-	if(!IS_ERR_VALUE(ret)) {
+	if(!ret) {
 		p->mapped = NULL;
 		pmi->mapped = NULL;
 	}
@@ -452,12 +381,8 @@ static int ioctl_mmb_user_unmap(struct file *file, unsigned int iocmd,
 }
 
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-static int mmz_userdev_ioctl_m(struct inode *inode, struct file *file, unsigned int cmd, struct mmb_info *pmi)
-#else
 static int mmz_userdev_ioctl_m(struct file *file, unsigned int cmd, 
     struct mmb_info *pmi)
-#endif
 
 {
 	int ret = 0;
@@ -496,17 +421,13 @@ static int mmz_userdev_ioctl_m(struct file *file, unsigned int cmd,
 }
 
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-static int mmz_userdev_ioctl_r(struct inode *inode, struct file *file, unsigned int cmd, struct mmb_info *pmi)
-#else
 static int mmz_userdev_ioctl_r(struct file *file, unsigned int cmd, struct mmb_info *pmi)
-#endif
 
 {
 	switch(_IOC_NR(cmd)) {
 		case _IOC_NR(IOC_MMB_ADD_REF):
 			pmi->mmb_ref++;
-			hil_mmb_get(pmi->mmb);
+			fyl_mmb_get(pmi->mmb);
 			break;
 		case _IOC_NR(IOC_MMB_DEC_REF):
 			if(pmi->mmb_ref <=0) {
@@ -514,8 +435,8 @@ static int mmz_userdev_ioctl_r(struct file *file, unsigned int cmd, struct mmb_i
 				return -EPERM;
 			}
 			pmi->mmb_ref--;
-			hil_mmb_put(pmi->mmb);
-			if(pmi->delayed_free && pmi->mmb_ref==0 && pmi->mmb_ref==0) {
+			fyl_mmb_put(pmi->mmb);
+			if(pmi->delayed_free && pmi->map_ref==0 && pmi->mmb_ref==0) {
 				_usrdev_mmb_free(pmi);
 			}
 			break;
@@ -529,18 +450,7 @@ static int mmz_userdev_ioctl_r(struct file *file, unsigned int cmd, struct mmb_i
 
 /* just for test */
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-static int mmz_userdev_ioctl_t(struct inode *inode, struct file *file, unsigned int cmd, struct mmb_info *pmi);
-#else
-static int mmz_userdev_ioctl_t(struct file *file, unsigned int cmd, struct mmb_info *pmi);
-#endif
-
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-static int mmz_userdev_ioctl(struct inode *inode, struct file *file, unsigned int cmd, unsigned long arg)
-#else
 static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
-#endif
 
 {
 	int ret = 0;
@@ -552,7 +462,7 @@ static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long
 
 		struct mmb_info mi;
 
-		if(_IOC_SIZE(cmd) > sizeof(mi) || arg==0) {
+		if(_IOC_SIZE(cmd) > MMB_INFO_USER_SIZE || arg==0) {
 			error("_IOC_SIZE(cmd)=%d, arg==0x%08lX\n", _IOC_SIZE(cmd), arg);
 			ret = -EINVAL;
 			goto __error_exit;
@@ -564,11 +474,12 @@ static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long
 			ret = -EFAULT;
 			goto __error_exit;
 		}
-        #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-        ret = mmz_userdev_ioctl_m(inode, file, cmd, &mi);
-        #else
-        ret = mmz_userdev_ioctl_m(file, cmd, &mi);
-        #endif
+		mi.mmb_name[FYL_MMB_NAME_LEN] = 0;
+		mi.mmz_name[FYL_MMZ_NAME_LEN] = 0;
+		mi.reserved = 0;
+		mi.delayed_free = 0;
+		mi.map_cached = 0;
+		ret = mmz_userdev_ioctl_m(file, cmd, &mi);
 		
 
 		if(!ret && (cmd&IOC_OUT))
@@ -588,11 +499,7 @@ static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long
 			goto __error_exit;
 		}
 
-        #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-        ret = mmz_userdev_ioctl_r(inode, file, cmd, pmi);
-        #else
         ret = mmz_userdev_ioctl_r(file, cmd, pmi);
-        #endif
 		
 
 	} else if(_IOC_TYPE(cmd) == 'c') {
@@ -609,7 +516,7 @@ static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long
 
 		switch(_IOC_NR(cmd)) {
 			case _IOC_NR(IOC_MMB_FLUSH_DCACHE):
-				mmz_flush_dcache_mmb(pmi);
+				ret = mmz_flush_dcache_mmb(file, pmi);
 				break;
 			default:
 				ret = -EINVAL;
@@ -617,8 +524,8 @@ static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long
 		}
 
 	} else if (_IOC_TYPE(cmd) == 'd') {
-		hil_mmb_t *mmb;
-		struct mmb_info *pmi;
+		fyl_mmb_t *mmb;
+		struct mmb_info *pmi, *p;
 		struct dirty_area area;
 		unsigned long offset, orig_addr;
 
@@ -633,24 +540,28 @@ static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long
 			ret = -EFAULT;
 			goto __error_exit;
 		}
-		if ((mmb = hil_mmb_getby_phys_2(area.dirty_phys_start, &offset)) == NULL) {
-			error("dirty_phys_addr=0x%08lx\n", area.dirty_phys_start);
-			ret = -EFAULT;
-			goto __error_exit;
+		/* only the caller's own blocks: another's could go away meanwhile */
+		pmi = NULL;
+		list_for_each_entry(p, &pmu->list, list) {
+			if (area.dirty_phys_start - p->phys_addr < p->mmb->length) {
+				pmi = p;
+				break;
+			}
 		}
-
-		pmi = get_mmbinfo_safe(mmb->phys_addr, pmu);
 		if (pmi == NULL) {
+			error("dirty_phys_addr=0x%08lx\n", area.dirty_phys_start);
 			ret = -EPERM;
 			goto __error_exit;
 		}
+		mmb = pmi->mmb;
+		offset = area.dirty_phys_start - pmi->phys_addr;
 		if (area.dirty_virt_start != (unsigned long)pmi->mapped + offset) {
 			printk(KERN_WARNING \
 				"dirty_virt_start addr was not consistent with dirty_phys_start addr!\n");
 			ret = -EFAULT;
 			goto __error_exit;
 		}
-		if (area.dirty_phys_start + area.dirty_size > mmb->phys_addr + mmb->length) {
+		if (!pmi->mapped || area.dirty_size > mmb->length - offset) {
 			printk(KERN_WARNING "\ndirty area overflow!\n");
 			ret = -EFAULT;
 			goto __error_exit;
@@ -663,29 +574,8 @@ static long mmz_userdev_ioctl(struct file *file, unsigned int cmd, unsigned long
 		area.dirty_size = (area.dirty_size + (orig_addr - area.dirty_phys_start)
 			+ (CACHE_LINE_SIZE - 1)) & ~(CACHE_LINE_SIZE - 1);
 
-		mmz_flush_dcache_mmb_dirty(&area);
+		ret = mmz_flush_user_range(file, area.dirty_virt_start, area.dirty_size);
 
-	} else if (_IOC_TYPE(cmd) == 't') {
-		struct mmb_info mi;
-
-		memset(&mi, 0, sizeof(mi));
-		if (copy_from_user(&mi, (void*)arg, _IOC_SIZE(cmd)))
-		{
-			printk("\nmmz_userdev_ioctl: copy_from_user error.\n");
-			ret = -EFAULT;
-			goto __error_exit;
-		}
-
-		if ( (get_mmbinfo_safe(mi.phys_addr, pmu)) ==NULL) {
-			ret = -EPERM;
-			goto __error_exit;
-		}
-        #if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-        ret = mmz_userdev_ioctl_t(inode, file, cmd, &mi);
-        #else
-        ret = mmz_userdev_ioctl_t(file, cmd, &mi);
-        #endif
-		
 	} else {
 		ret = -EINVAL;
 	}
@@ -697,7 +587,7 @@ __error_exit:
 	return ret;
 }
 
-int mmz_userdev_mmap(struct file *file, struct vm_area_struct *vma)
+static int mmz_userdev_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct mmb_info *p;
 	struct mmz_userdev_info *pmu = file->private_data;
@@ -718,30 +608,14 @@ int mmz_userdev_mmap(struct file *file, struct vm_area_struct *vma)
 		return -EIO;
 	}
 
-	if(offset >= PHYS_OFFSET && offset <  __pa(high_memory) ) {
-		error("map address 0x%08lX in kernel range!\n", offset);
+	if (vma->vm_end - vma->vm_start > PAGE_ALIGN(p->size))
 		return -EINVAL;
-	}
 
-#if defined(pgprot_noncached)
-	if (file->f_flags & O_SYNC) {
+	if (p->map_cached && !(file->f_flags & O_SYNC))
+		vma->vm_page_prot = __pgprot(pgprot_val(vma->vm_page_prot) | L_PTE_PRESENT | L_PTE_YOUNG | L_PTE_DIRTY | L_PTE_MT_DEV_CACHED);
+	else
+		/* strongly ordered, as the vendor's */
 		vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
-	} else {
-		if(p->map_cached)
-			//l64467 notice: tag:ARM: pgtable: provide RDONLY page table bit rather than WRITE bit
-			//vma->vm_page_prot = __pgprot(pgprot_val(vma->vm_page_prot) | L_PTE_PRESENT | L_PTE_YOUNG | L_PTE_DIRTY | L_PTE_WRITE | L_PTE_MT_DEV_CACHED); 
-            vma->vm_page_prot = __pgprot(pgprot_val(vma->vm_page_prot) | L_PTE_PRESENT | L_PTE_YOUNG | L_PTE_DIRTY | L_PTE_MT_DEV_CACHED); 
-		else
-			/* pagetable property changes from <normal nocache> to <strong order>, for enhance ddr access performance, jira: BVTSDK-2003 */
-			#if 1
-			/*  <strong order>  */
-			vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
-			#else
-			/*  <normal nocache> */
-			vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
-			#endif
-	}
-#endif
 
 	/* Remap-pfn-range will mark the range VM_IO and VM_RESERVED */
 	if (remap_pfn_range(vma,
@@ -762,14 +636,14 @@ static int mmz_userdev_release(struct inode *inode, struct file *file)
 
 	list_for_each_entry_safe(p, n, &pmu->list, list) {
 		printk(KERN_ERR "MMB LEAK(pid=%d): 0x%08lX, %lu bytes, '%s'\n", \
-				pmu->pid, hil_mmb_phys(p->mmb), \
-				hil_mmb_length(p->mmb),
-				hil_mmb_name(p->mmb));
+				pmu->pid, fyl_mmb_phys(p->mmb), \
+				fyl_mmb_length(p->mmb),
+				fyl_mmb_name(p->mmb));
 		/* we do not need to release mapped-area here, system will do it for us */
 		if(p->mapped)
 			printk(KERN_WARNING "mmz_userdev_release: mmb<0x%08lX> mapped to userspace 0x%p will be force unmaped!\n", p->phys_addr, p->mapped);
 		for(; p->mmb_ref>0; p->mmb_ref--)
-			hil_mmb_put(p->mmb);
+			fyl_mmb_put(p->mmb);
 		_usrdev_mmb_free(p);
 	}
 
@@ -780,15 +654,11 @@ static int mmz_userdev_release(struct inode *inode, struct file *file)
 }
 
 
-static struct file_operations mmz_userdev_fops = {
+static const struct file_operations mmz_userdev_fops = {
 	.owner	= THIS_MODULE,
 	.open	= mmz_userdev_open,
 	.release= mmz_userdev_release,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-    .ioctl  = mmz_userdev_ioctl,
-#else
     .unlocked_ioctl = mmz_userdev_ioctl,
-#endif
 	.mmap	= mmz_userdev_mmap,
 };
 
@@ -801,29 +671,10 @@ static struct miscdevice mmz_userdev = {
 
 int __init mmz_userdev_init(void)
 {
-	int ret;
-	ret = misc_register(&mmz_userdev);
-	if(ret)	{
-	    printk("register mmz dev failure!\n");
-	    return -1;
-	}
-	
-	return 0;
+	return misc_register(&mmz_userdev);
 }
 
-void __exit mmz_userdev_exit(void)
+void mmz_userdev_exit(void)
 {
 	misc_deregister(&mmz_userdev);
 }
-
-/* Test func */
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,36)
-static int mmz_userdev_ioctl_t(struct inode *inode, struct file *file, unsigned int cmd, struct mmb_info *pmi)
-#else
-static int mmz_userdev_ioctl_t(struct file *file, unsigned int cmd, struct mmb_info *pmi)
-#endif
-{
-	return 0;
-}
-

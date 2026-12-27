@@ -2,8 +2,10 @@
 #ifndef __MMZ_USERDEV_H
 #define __MMZ_USERDEV_H
 
-#define HIL_MMZ_NAME_LEN 32
-#define HIL_MMB_NAME_LEN 16
+#include "media-mem.h"
+
+#define FYL_MMZ_NAME_LEN 32
+#define FYL_MMB_NAME_LEN 16
 
 struct mmb_info {
 	unsigned long phys_addr;	/* phys-memory address */
@@ -27,8 +29,8 @@ struct mmb_info {
 		unsigned long w32_stuf;
 	};
 
-	char mmb_name[HIL_MMB_NAME_LEN+1];
-	char mmz_name[HIL_MMZ_NAME_LEN+1];
+	char mmb_name[FYL_MMB_NAME_LEN+1];
+	char mmz_name[FYL_MMZ_NAME_LEN+1];
 	unsigned long gfp;		/* reserved, do set to 0 */
 
 #ifdef __KERNEL__
@@ -36,9 +38,12 @@ struct mmb_info {
 	int mmb_ref;
 
 	struct list_head list;
-	hil_mmb_t *mmb;
+	fyl_mmb_t *mmb;
 #endif
 };
+
+/* what user space passes: the fields after it are the kernel's own */
+#define MMB_INFO_USER_SIZE	offsetof(struct mmb_info, map_ref)
 
 struct dirty_area {
 	unsigned long dirty_phys_start;	/* dirty physical address */

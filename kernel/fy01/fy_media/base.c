@@ -16,58 +16,56 @@
 #include "base.h"
 
 /*****************************************************************************/
-/**** himedia bus  ****/
+/**** fymedia bus  ****/
 /*****************************************************************************/
 
-static void himedia_bus_release(struct device *dev)
+static void fymedia_bus_release(struct device *dev)
 {
-	printk("himedia bus release\n");
-	return;
 }
 
-struct device himedia_bus = {
-	.init_name	= "himedia",
-	.release    = himedia_bus_release
+static struct device fymedia_bus = {
+	.init_name	= "fymedia",
+	.release    = fymedia_bus_release
 };
 
 /*sysfs modalias store/show*/
 static ssize_t modalias_show(struct device *dev, struct device_attribute *a,
 							char *buf)
 {
-	struct himedia_device *pdev = to_himedia_device(dev);
-	int len = snprintf(buf, PAGE_SIZE, "himedia:%s\n", pdev->devfs_name);
+	struct fymedia_device *pdev = to_fymedia_device(dev);
 
-	return (len >= PAGE_SIZE) ? (PAGE_SIZE - 1) : len;
+	return sysfs_emit(buf, "fymedia:%s\n", pdev->devfs_name);
 }
+static DEVICE_ATTR_RO(modalias);
 
-
-static struct device_attribute himedia_dev_attrs[] = {
-	__ATTR_RO(modalias),
-	__ATTR_NULL,
+static struct attribute *fymedia_dev_attrs[] = {
+	&dev_attr_modalias.attr,
+	NULL
 };
+ATTRIBUTE_GROUPS(fymedia_dev);
 
 
 /*bus match & uevent*/
-static int himedia_match(struct device *dev, struct device_driver *drv)
+static int fymedia_match(struct device *dev, const struct device_driver *drv)
 {
-	struct himedia_device *pdev = to_himedia_device(dev);
+	struct fymedia_device *pdev = to_fymedia_device(dev);
 	return (strncmp(pdev->devfs_name, drv->name, sizeof(pdev->devfs_name)) == 0);
 }
 
 
-static int himedia_uevent(struct device *dev, struct kobj_uevent_env *env)
+static int fymedia_uevent(const struct device *dev, struct kobj_uevent_env *env)
 {
-	struct himedia_device	*pdev = to_himedia_device(dev);
-	add_uevent_var(env, "MODALIAS=himedia:%s", pdev->devfs_name);
-	return 0;
+	const struct fymedia_device *pdev = container_of_const(dev, struct fymedia_device, device);
+
+	return add_uevent_var(env, "MODALIAS=fymedia:%s", pdev->devfs_name);
 }
 
 /*****************************************************************************/
 //pm methods
-static int himedia_pm_prepare(struct device *dev)
+static int fymedia_pm_prepare(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_prepare)
     {
@@ -78,10 +76,10 @@ static int himedia_pm_prepare(struct device *dev)
 }
 
 
-static void himedia_pm_complete(struct device *dev)
+static void fymedia_pm_complete(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_complete)
     {
@@ -91,13 +89,11 @@ static void himedia_pm_complete(struct device *dev)
     pdrv->ops->pm_complete(pdev);
 }
 
-static int himedia_pm_suspend(struct device *dev)
+static int fymedia_pm_suspend(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
 
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__);
-    
     if (!pdrv->ops || !pdrv->ops->pm_suspend)
     {
         return 0;
@@ -107,12 +103,10 @@ static int himedia_pm_suspend(struct device *dev)
 }
 
 
-static int himedia_pm_resume(struct device *dev)
+static int fymedia_pm_resume(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__);
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_resume)
     {
@@ -123,12 +117,10 @@ static int himedia_pm_resume(struct device *dev)
 }
 
 
-static int himedia_pm_freeze(struct device *dev)
+static int fymedia_pm_freeze(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_freeze)
     {
@@ -139,12 +131,10 @@ static int himedia_pm_freeze(struct device *dev)
 }
 
 
-static int himedia_pm_thaw(struct device *dev)
+static int fymedia_pm_thaw(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_thaw)
     {
@@ -155,12 +145,10 @@ static int himedia_pm_thaw(struct device *dev)
 }
 
 
-static int himedia_pm_poweroff(struct device *dev)
+static int fymedia_pm_poweroff(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_poweroff)
     {
@@ -171,12 +159,10 @@ static int himedia_pm_poweroff(struct device *dev)
 }
 
 
-static int himedia_pm_restore(struct device *dev)
+static int fymedia_pm_restore(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_restore)
     {
@@ -185,12 +171,10 @@ static int himedia_pm_restore(struct device *dev)
     
     return pdrv->ops->pm_restore(pdev);
 }
-static int himedia_pm_suspend_noirq(struct device *dev)
+static int fymedia_pm_suspend_noirq(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__);
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_suspend_noirq)
     {
@@ -200,12 +184,10 @@ static int himedia_pm_suspend_noirq(struct device *dev)
     return pdrv->ops->pm_suspend_noirq(pdev);
 }
 
-static int himedia_pm_resume_noirq(struct device *dev)
+static int fymedia_pm_resume_noirq(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_resume_noirq)
     {
@@ -216,12 +198,10 @@ static int himedia_pm_resume_noirq(struct device *dev)
 }
 
 
-static int himedia_pm_freeze_noirq(struct device *dev)
+static int fymedia_pm_freeze_noirq(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_freeze_noirq)
     {
@@ -231,12 +211,10 @@ static int himedia_pm_freeze_noirq(struct device *dev)
     return pdrv->ops->pm_freeze_noirq(pdev);
 }
 
-static int himedia_pm_thaw_noirq(struct device *dev)
+static int fymedia_pm_thaw_noirq(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_thaw_noirq)
     {
@@ -247,12 +225,10 @@ static int himedia_pm_thaw_noirq(struct device *dev)
 }
 
 
-static int himedia_pm_poweroff_noirq(struct device *dev)
+static int fymedia_pm_poweroff_noirq(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_poweroff_noirq)
     {
@@ -263,12 +239,10 @@ static int himedia_pm_poweroff_noirq(struct device *dev)
 }
 
 
-static int himedia_pm_restore_noirq(struct device *dev)
+static int fymedia_pm_restore_noirq(struct device *dev)
 {
-    struct himedia_device *pdev = to_himedia_device(dev);
-    struct himedia_driver *pdrv = to_himedia_driver(dev->driver);
-    
-    printk(KERN_INFO "%s %d\n", __func__, __LINE__); 
+    struct fymedia_device *pdev = to_fymedia_device(dev);
+    struct fymedia_driver *pdrv = to_fymedia_driver(dev->driver);
     
     if (!pdrv->ops || !pdrv->ops->pm_restore_noirq)
     {
@@ -279,108 +253,118 @@ static int himedia_pm_restore_noirq(struct device *dev)
 }
 
 
-static struct dev_pm_ops himedia_bus_pm_ops = {
-	.prepare        = himedia_pm_prepare,
-	.complete       = himedia_pm_complete,
+static const struct dev_pm_ops fymedia_bus_pm_ops = {
+	.prepare        = fymedia_pm_prepare,
+	.complete       = fymedia_pm_complete,
 	
 	//with irq
-	.suspend        = himedia_pm_suspend,
-	.resume         = himedia_pm_resume,
+	.suspend        = fymedia_pm_suspend,
+	.resume         = fymedia_pm_resume,
 	
-	.freeze         = himedia_pm_freeze,
-	.thaw           = himedia_pm_thaw,
-	.poweroff       = himedia_pm_poweroff,
-	.restore        = himedia_pm_restore,
+	.freeze         = fymedia_pm_freeze,
+	.thaw           = fymedia_pm_thaw,
+	.poweroff       = fymedia_pm_poweroff,
+	.restore        = fymedia_pm_restore,
 	
 	//with noirq
-	.suspend_noirq  = himedia_pm_suspend_noirq,
-	.resume_noirq   = himedia_pm_resume_noirq,
-	.freeze_noirq   = himedia_pm_freeze_noirq,
-	.thaw_noirq     = himedia_pm_thaw_noirq,
-	.poweroff_noirq = himedia_pm_poweroff_noirq,
-	.restore_noirq  = himedia_pm_restore_noirq,
+	.suspend_noirq  = fymedia_pm_suspend_noirq,
+	.resume_noirq   = fymedia_pm_resume_noirq,
+	.freeze_noirq   = fymedia_pm_freeze_noirq,
+	.thaw_noirq     = fymedia_pm_thaw_noirq,
+	.poweroff_noirq = fymedia_pm_poweroff_noirq,
+	.restore_noirq  = fymedia_pm_restore_noirq,
 };
 
 
-struct bus_type himedia_bus_type = {
-	.name		= "himedia",
-	.dev_attrs	= himedia_dev_attrs,
-	.match		= himedia_match,
-	.uevent		= himedia_uevent,
-	.pm		    = &himedia_bus_pm_ops,
+static const struct bus_type fymedia_bus_type = {
+	.name		= "fymedia",
+	.dev_groups	= fymedia_dev_groups,
+	.match		= fymedia_match,
+	.uevent		= fymedia_uevent,
+	.pm		    = &fymedia_bus_pm_ops,
 };
 
 
-int himedia_bus_init(void)
+int fymedia_bus_init(void)
 {
 	int ret;
-	ret = device_register(&himedia_bus);
-	if (ret)
+	ret = device_register(&fymedia_bus);
+	if (ret) {
+		put_device(&fymedia_bus);
 		return ret;
+	}
 
-	ret = bus_register(&himedia_bus_type);
+	ret = bus_register(&fymedia_bus_type);
 	if (ret) 
 		goto error;
 
 	return 0;
 error:
 	
-	device_unregister(&himedia_bus);
+	device_unregister(&fymedia_bus);
 	return ret;
 }
 
 
-void himedia_bus_exit(void)
+void fymedia_bus_exit(void)
 {
-	bus_unregister(&himedia_bus_type);
-	device_unregister(&himedia_bus);
+	bus_unregister(&fymedia_bus_type);
+	device_unregister(&fymedia_bus);
 }
 
-static void himedia_device_release(struct device *dev)
+/* the driver that registered it owns the structure */
+static void fymedia_device_release(struct device *dev)
 {
-	struct himedia_device *pdev = to_himedia_device(dev);
-    printk("dev:%s releasing...\n", pdev->devfs_name);
 }
 
-int himedia_device_register(struct himedia_device *pdev)
+int fymedia_device_register(struct fymedia_device *pdev)
 {
-	dev_set_name(&pdev->device, "%s", pdev->devfs_name);
+	int ret;
 
-    pdev->device.devt    = MKDEV(HIMEDIA_DEVICE_MAJOR, pdev->minor);
-	pdev->device.release = himedia_device_release;
-	pdev->device.bus     = &himedia_bus_type;
+	/* a driver may register the same structure again */
+	memset(&pdev->device, 0, sizeof(pdev->device));
+	ret = dev_set_name(&pdev->device, "%s", pdev->devfs_name);
+	if (ret)
+		return ret;
+
+    pdev->device.devt    = MKDEV(FYMEDIA_DEVICE_MAJOR, pdev->minor);
+	pdev->device.release = fymedia_device_release;
+	pdev->device.bus     = &fymedia_bus_type;
 	
-	return device_register(&pdev->device);
+	ret = device_register(&pdev->device);
+	if (ret)
+		put_device(&pdev->device);
+	return ret;
 }
 
 
-void himedia_device_unregister(struct himedia_device *pdev)
+void fymedia_device_unregister(struct fymedia_device *pdev)
 {
 	device_unregister(&pdev->device);
 }
 
 
-struct himedia_driver *himedia_driver_register(const char *name,
-        struct module *owner,  struct himedia_ops *ops)
+struct fymedia_driver *fymedia_driver_register(const char *name,
+        struct module *owner,  struct fymedia_ops *ops)
 {
 	int ret;
-	struct himedia_driver *pdrv;
+	struct fymedia_driver *pdrv;
     
 	if( (name == NULL)||(owner == NULL) /*||(ops == NULL)*/)
 		return ERR_PTR(-EINVAL);
 
-	pdrv = kzalloc(sizeof(struct himedia_driver) + strlen(name), GFP_KERNEL);
+	pdrv = kzalloc(sizeof(struct fymedia_driver) + strlen(name), GFP_KERNEL);
 	if (!pdrv) 
         return ERR_PTR(-ENOMEM);
 	
 	/*init driver object*/
-	strncpy(pdrv->name, name, strlen(name));
+	strcpy(pdrv->name, name);
 	
 	pdrv->ops  = ops;
 
 	pdrv->driver.name  = pdrv->name;
 	pdrv->driver.owner = owner;
-	pdrv->driver.bus   = &himedia_bus_type;
+	pdrv->driver.bus   = &fymedia_bus_type;
 
 	ret = driver_register(&pdrv->driver);
 	if(ret){
@@ -391,7 +375,7 @@ struct himedia_driver *himedia_driver_register(const char *name,
 	return pdrv;
 }
 
-void himedia_driver_unregister(struct himedia_driver *pdrv)
+void fymedia_driver_unregister(struct fymedia_driver *pdrv)
 {
     if (pdrv) {
 	    driver_unregister(&pdrv->driver);

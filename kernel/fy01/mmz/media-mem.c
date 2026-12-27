@@ -18,45 +18,24 @@
 *
 */
 
-#include <generated/autoconf.h>
-#include <linux/kernel.h>
-
-#include <linux/module.h>
-#include <linux/types.h>
-#include <linux/errno.h>
-#include <linux/fcntl.h>
-#include <linux/mm.h>
-#include <linux/mman.h>
-#include <linux/miscdevice.h>
-#include <linux/proc_fs.h>
-#include <linux/device.h>
 #include <linux/fs.h>
-#include <linux/slab.h>
-#include <linux/init.h>
-#include <linux/delay.h>
-#include <linux/version.h>
-#include <asm/uaccess.h>
-//#include <mach/io.h>
-#include <asm/io.h>
-//#include <asm/system.h>
-#include <linux/interrupt.h>
+#include <linux/io.h>
 #include <linux/ioport.h>
-#include <linux/spinlock.h>
-#include <linux/vmalloc.h>
-#include <asm/cacheflush.h>
-#include <linux/seq_file.h>
-
-#include <linux/string.h>
+#include <linux/kernel.h>
 #include <linux/list.h>
-
-#include <linux/time.h>
-#include <asm/outercache.h>
-#include <linux/dma-mapping.h>
-#include <linux/highmem.h>
+#include <linux/log2.h>
+#include <linux/mm.h>
+#include <linux/module.h>
+#include <linux/proc_fs.h>
+#include <linux/semaphore.h>
+#include <linux/seq_file.h>
+#include <linux/sizes.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
+#include <asm/cacheflush.h>
 
 #include "media-mem.h"
-#include "mmz-proc.h"
-
 
 #define MMZ_DBG_LEVEL 0x0
 #define mmz_trace(level, s, params...) do{ if(level & MMZ_DBG_LEVEL)\
@@ -68,19 +47,8 @@
 
 
 #define MMZ_GRAIN PAGE_SIZE
-#define mmz_bitmap_size(p) (mmz_align2(mmz_length2grain((p)->nbytes),8)/8)
-
-#define mmz_get_bit(p,n) (((p)->bitmap[(n)/8]>>((n)&0x7))&0x1)
-#define mmz_set_bit(p,n) (p)->bitmap[(n)/8] |= 1<<((n)&0x7)
-#define mmz_clr_bit(p,n) (p)->bitmap[(n)/8] &= ~(1<<((n)&0x7))
-
-#define mmz_pos2phy_addr(p,n) ((p)->phys_start+(n)*MMZ_GRAIN) 
-#define mmz_phy_addr2pos(p,a) (((a)-(p)->phys_start)/MMZ_GRAIN) 
-
-#define mmz_align2low(x,g) (((x)/(g))*(g))
 #define mmz_align2(x,g) ((((x)+(g)-1)/(g))*(g))
 #define mmz_grain_align(x) mmz_align2(x,MMZ_GRAIN)
-#define mmz_length2grain(len) (mmz_grain_align(len)/MMZ_GRAIN)
 
 #define begin_list_for_each_mmz(p,gfp,mmz_name) list_for_each_entry(p,&mmz_list, list) {\
 		if (gfp==0 ? 0:(p)->gfp!=(gfp))\
@@ -95,7 +63,7 @@
             if (strcmp(mmz_name, p->name))\
                 continue;\
         }\
-		mmz_trace(1, HIL_MMZ_FMT_S, hil_mmz_fmt_arg(p));
+		mmz_trace(1, FYL_MMZ_FMT_S, fyl_mmz_fmt_arg(p));
 #define end_list_for_each_mmz() }
 
 
@@ -110,11 +78,13 @@ static unsigned long _strtoul_ex(const char *s, char **ep, unsigned int base)
 	case 'm': 
 	case 'M':
 		__value <<= 10; 
+		fallthrough;
 	case 'k': 
 	case 'K': 
 		__value <<= 10; 
 		if(ep)
 			(*ep) = __end_p + 1;
+		break;
 	default: 
 		break; 
 	} 
@@ -124,39 +94,29 @@ static unsigned long _strtoul_ex(const char *s, char **ep, unsigned int base)
 
 
 static LIST_HEAD(mmz_list);
-static DEFINE_SEMAPHORE(mmz_lock);
+static DEFINE_SEMAPHORE(mmz_lock, 1);
 
 static int anony = 0;
 module_param(anony, int, S_IRUGO);
-static int mmz_info_phys_start = -1;
-int zone_number = 0;
-int block_number = 0;
-unsigned int mmb_number=0; /*for mmb id*/
+static unsigned int mmb_number; /*for mmb id*/
 
-hil_mmz_t *hil_mmz_create(const char *name, unsigned long gfp, unsigned long phys_start, unsigned long nbytes)
+fyl_mmz_t *fyl_mmz_create(const char *name, unsigned long gfp, unsigned long phys_start, unsigned long nbytes)
 {
-	hil_mmz_t *p;
+	fyl_mmz_t *p;
 
 	mmz_trace_func();
 
 	if(name == NULL) {
-		printk(KERN_ERR "%s: 'name' can not be zero!", __FUNCTION__);
+		printk(KERN_ERR "%s: 'name' can not be zero!\n", __FUNCTION__);
 		return NULL;
 	}
 
-	p = kmalloc(sizeof(hil_mmz_t)+1, GFP_KERNEL);
+	p = kzalloc(sizeof(*p), GFP_KERNEL);
 	if (p == NULL)	{
 	    return NULL;
 	}
 
-	memset(p, 0, sizeof(hil_mmz_t)+1);
-    /* glibc unsupport strlcpy function */
-#if 0    
-	strlcpy(p->name, name, HIL_MMZ_NAME_LEN);
-#else
-    strncpy(p->name, name, HIL_MMZ_NAME_LEN);
-    (p->name)[HIL_MMZ_NAME_LEN] = '\0';
-#endif
+	strscpy(p->name, name);
     p->gfp = gfp;
 	p->phys_start = phys_start;
 	p->nbytes = nbytes;
@@ -168,33 +128,26 @@ hil_mmz_t *hil_mmz_create(const char *name, unsigned long gfp, unsigned long phy
 
 	return p;
 }
-EXPORT_SYMBOL(hil_mmz_create);
+EXPORT_SYMBOL(fyl_mmz_create);
 
-hil_mmz_t *hil_mmz_create_v2(const char *name, unsigned long gfp, unsigned long phys_start, 
+fyl_mmz_t *fyl_mmz_create_v2(const char *name, unsigned long gfp, unsigned long phys_start, 
 		unsigned long nbytes, unsigned int alloc_type, unsigned long block_align)
 {
-	hil_mmz_t *p;
+	fyl_mmz_t *p;
 
 	mmz_trace_func();
 
 	if(name == NULL) {
-		printk(KERN_ERR "%s: 'name' can not be zero!", __FUNCTION__);
+		printk(KERN_ERR "%s: 'name' can not be zero!\n", __FUNCTION__);
 		return NULL;
 	}
 
-	p = kmalloc(sizeof(hil_mmz_t), GFP_KERNEL);
+	p = kzalloc(sizeof(*p), GFP_KERNEL);
 	if (p == NULL) {
 	    return NULL;
 	}
 
-	memset(p, 0, sizeof(hil_mmz_t));
-    /* glibc unsupport strlcpy function */
-#if 0    
-    strlcpy(p->name, name, HIL_MMZ_NAME_LEN);
-#else
-    strncpy(p->name, name, HIL_MMZ_NAME_LEN);
-    (p->name)[HIL_MMZ_NAME_LEN] = '\0';
-#endif
+	strscpy(p->name, name);
     
 	p->gfp = gfp;
 	p->phys_start = phys_start;
@@ -210,7 +163,7 @@ hil_mmz_t *hil_mmz_create_v2(const char *name, unsigned long gfp, unsigned long 
 	return p;
 }
 
-int hil_mmz_destroy(hil_mmz_t *zone)
+int fyl_mmz_destroy(fyl_mmz_t *zone)
 {
 	if(zone == NULL)
 		return -1;
@@ -218,11 +171,11 @@ int hil_mmz_destroy(hil_mmz_t *zone)
 		zone->destructor(zone);
 	return 0;
 }
-EXPORT_SYMBOL(hil_mmz_destroy);
+EXPORT_SYMBOL(fyl_mmz_destroy);
 
-static int _check_mmz(hil_mmz_t *zone)
+static int _check_mmz(fyl_mmz_t *zone)
 {
-	hil_mmz_t *p;
+	fyl_mmz_t *p;
 
 	unsigned long new_start=zone->phys_start;
 	unsigned long new_end=zone->phys_start+zone->nbytes;
@@ -230,11 +183,16 @@ static int _check_mmz(hil_mmz_t *zone)
 	if (zone->nbytes == 0)
 		return -1;
 
-	if (!((new_start>=__pa(high_memory)) || (new_start<PHYS_OFFSET && new_end<=PHYS_OFFSET))) {
+	if (new_end < new_start) {
+		printk(KERN_ERR "MMZ: parameter is not correct! Address exceeds 0xFFFFFFFF\n");
+		return -1;
+	}
+
+	if (region_intersects(new_start, zone->nbytes, IORESOURCE_SYSTEM_RAM,
+			      IORES_DESC_NONE) != REGION_DISJOINT) {
 		printk(KERN_ERR "ERROR: Conflict MMZ:\n");
-		printk(KERN_ERR HIL_MMZ_FMT_S "\n", hil_mmz_fmt_arg(zone));
-		printk(KERN_ERR "MMZ conflict to kernel memory (0x%08lX, 0x%08lX)\n",
-				(long unsigned int)PHYS_OFFSET, (long unsigned int)(__pa(high_memory) - 1));
+		printk(KERN_ERR FYL_MMZ_FMT_S "\n", fyl_mmz_fmt_arg(zone));
+		printk(KERN_ERR "MMZ conflict to kernel memory\n");
 		return -1;
 	}
 
@@ -247,12 +205,10 @@ static int _check_mmz(hil_mmz_t *zone)
 			continue;
 		else if (new_start < start && new_end <= start)
 			continue;
-		else
-			;
 
 		printk(KERN_ERR "ERROR: Conflict MMZ:\n");
-		printk(KERN_ERR "MMZ new:   " HIL_MMZ_FMT_S "\n", hil_mmz_fmt_arg(zone));
-		printk(KERN_ERR "MMZ exist: " HIL_MMZ_FMT_S "\n", hil_mmz_fmt_arg(p));
+		printk(KERN_ERR "MMZ new:   " FYL_MMZ_FMT_S "\n", fyl_mmz_fmt_arg(zone));
+		printk(KERN_ERR "MMZ exist: " FYL_MMZ_FMT_S "\n", fyl_mmz_fmt_arg(p));
 		printk(KERN_ERR "Add new MMZ failed!\n");
 		return -1;
 	}
@@ -260,14 +216,14 @@ static int _check_mmz(hil_mmz_t *zone)
 	return 0;
 }
 
-int hil_mmz_register(hil_mmz_t *zone)
+int fyl_mmz_register(fyl_mmz_t *zone)
 {
 	int ret = 0;
 
-	mmz_trace(1, HIL_MMZ_FMT_S, hil_mmz_fmt_arg(zone));
-
 	if(zone == NULL)
 		return -1;
+
+	mmz_trace(1, FYL_MMZ_FMT_S, fyl_mmz_fmt_arg(zone));
 
 	down(&mmz_lock);
 
@@ -279,17 +235,17 @@ int hil_mmz_register(hil_mmz_t *zone)
 
 	INIT_LIST_HEAD(&zone->mmb_list);
 
-	list_add(&zone->list, &mmz_list);
+	list_add_tail(&zone->list, &mmz_list);
 
 	up(&mmz_lock);
 
 	return 0;
 }
 
-int hil_mmz_unregister(hil_mmz_t *zone)
+int fyl_mmz_unregister(fyl_mmz_t *zone)
 {
 	int losts = 0;
-	hil_mmb_t *p;
+	fyl_mmb_t *p;
 
 	if(zone == NULL)
 		return -1;
@@ -298,7 +254,7 @@ int hil_mmz_unregister(hil_mmz_t *zone)
 
 	down(&mmz_lock);
 	list_for_each_entry(p,&zone->mmb_list, list) {
-		printk(KERN_WARNING "          MB Lost: " HIL_MMB_FMT_S "\n", hil_mmb_fmt_arg(p));
+		printk(KERN_WARNING "          MB Lost: " FYL_MMB_FMT_S "\n", fyl_mmb_fmt_arg(p));
 		losts++;
 	}
 
@@ -314,141 +270,50 @@ int hil_mmz_unregister(hil_mmz_t *zone)
 	return 0;
 }
 
-static unsigned long _find_fixed_region(unsigned long *region_len, hil_mmz_t *mmz,
-		unsigned long size, unsigned long align)
+/*
+ * The free gap in a zone for "size" bytes: the smallest that is large enough,
+ * the lowest of equals, filled from its low end; or, with HIGH_TO_LOW, the
+ * highest one, filled from its high end. mmb_list is sorted by address.
+ * Returns the address, 0 if there is none.
+ */
+static unsigned long _find_fixed_region(unsigned long *region_len, fyl_mmz_t *mmz,
+		unsigned long size, unsigned long align, unsigned int order)
 {
-	unsigned long start;
-	unsigned long fixed_start = 0;
-	unsigned long fixed_len = -1;
-	unsigned long len =0;
-	unsigned long blank_len =0;
-	hil_mmb_t *p = NULL;
+	u64 zone_end = (u64)mmz->phys_start + mmz->nbytes;
+	u64 from = mmz->phys_start;
+	u64 best_len = U64_MAX, best = 0;
+	fyl_mmb_t *p = list_first_entry(&mmz->mmb_list, typeof(*p), list);
 
-	mmz_trace_func();
 	align = mmz_grain_align(align);
-	start = mmz_align2(mmz->phys_start, align);
-	len = mmz_grain_align(size);
+	if (!align)
+		return 0;
 
-	list_for_each_entry(p,&mmz->mmb_list, list) {
-		hil_mmb_t *next;
-		mmz_trace(4,"p->phys_addr=0x%08lX p->length = %luKB \t",
-				p->phys_addr, p->length/SZ_1K);
-		next = list_entry(p->list.next, typeof(*p), list);
-		mmz_trace(4,",next = 0x%08lX\n\n", next->phys_addr);
-		/*if p is the first entry or not*/
-		if(list_first_entry(&mmz->mmb_list, typeof(*p), list) == p) {
-			blank_len = p->phys_addr - start;
-			if((blank_len < fixed_len) && (blank_len>=len)) {
-				fixed_len = blank_len;
-				fixed_start = start;
-				mmz_trace(4,"%d: fixed_region: start=0x%08lX, len=%luKB\n",
-						__LINE__, fixed_start, fixed_len/SZ_1K);
+	for (;;) {
+		bool last = list_entry_is_head(p, &mmz->mmb_list, list);
+		u64 to = last ? zone_end : p->phys_addr;
+		u64 start = DIV_ROUND_UP_ULL(from, align) * align;
+
+		if (start + size <= to) {
+			if (order == HIGH_TO_LOW) {
+				best = div_u64(to - size, align) * align;
+			} else if (to - start < best_len) {
+				best_len = to - start;
+				best = start;
 			}
 		}
-		start = mmz_align2((p->phys_addr + p->length),align);
-		BUG_ON((start < mmz->phys_start) || (start > (mmz->phys_start + mmz->nbytes)));
-		/*if we have to alloc after the last node*/
-		if (list_is_last(&p->list, &mmz->mmb_list)) {
-			blank_len = mmz->phys_start + mmz->nbytes - start;
-			if ((blank_len < fixed_len) && (blank_len >= len)){
-				fixed_len = blank_len;
-				fixed_start = start;
-				mmz_trace(4,"%d: fixed_region: start=0x%08lX, len=%luKB\n",
-						__LINE__, fixed_start, fixed_len/SZ_1K);
-				break;
-			} else {
-				if(fixed_len != -1)
-					goto out;
-				fixed_start = 0;
-				mmz_trace(4,"%d: fixed_region: start=0x%08lX, len=%luKB\n",
-						__LINE__, fixed_start, fixed_len/SZ_1K);
-				goto out;
-			}
-		}
-		/* blank is too little */
-		if ((start + len) > next->phys_addr) {
-			mmz_trace(4,"start=0x%08lX ,len=%lu,next=0x%08lX\n",
-					start,len,next->phys_addr);
-			continue;
-		}
-		blank_len = next->phys_addr - start;
-		if((blank_len < fixed_len) && (blank_len >= len)) {
-			fixed_len = blank_len;
-			fixed_start = start;
-			mmz_trace(4,"%d: fixed_region: start=0x%08lX, len=%luKB\n",
-					__LINE__, fixed_start, fixed_len/SZ_1K);
-		}
+		if (last)
+			break;
+		from = mmz_grain_align((u64)p->phys_addr + p->length);
+		p = list_next_entry(p, list);
 	}
 
-	if ((mmz_grain_align(start+len) <= (mmz->phys_start + mmz->nbytes))
-			&& (start >= mmz->phys_start)
-			&& (start < (mmz->phys_start + mmz->nbytes))) {
-		fixed_len = len;
-		fixed_start = start;
-		mmz_trace(4,"%d: fixed_region: start=0x%08lX, len=%luKB\n",
-				__LINE__, fixed_start, fixed_len/SZ_1K);
-	} else {
-		fixed_start = 0;
-		mmz_trace(4,"%d: fixed_region: start=0x%08lX, len=%luKB\n",
-				__LINE__, fixed_start, len/SZ_1K);
-	}
-out:
-	*region_len = len;
-	return fixed_start;
+	*region_len = size;
+	return best;
 }
 
-static unsigned long _find_fixed_region_from_highaddr(unsigned long *region_len, hil_mmz_t *mmz,
-		unsigned long size, unsigned long align)
+static int _do_mmb_alloc(fyl_mmb_t *mmb)
 {
-	int i, j;
-	unsigned long fixed_start=0;
-	unsigned long fixed_len=~1;
-
-	mmz_trace_func();
-
-	i = mmz_length2grain(mmz->nbytes);
-
-	for(; i>0; i--) {
-		unsigned long start;
-		unsigned long len;
-		unsigned long start_highaddr;
-		
-		if(mmz_get_bit(mmz,i))
-			continue;
-
-		len = 0;
-		start_highaddr = mmz_pos2phy_addr(mmz,i);
-		for(; i>0; i--) {
-			if(mmz_get_bit(mmz,i)) {
-				break;
-			}
-
-			len += MMZ_GRAIN;
-		}
-
-		if(len>=size) {
-			j = mmz_phy_addr2pos(mmz, mmz_align2low(start_highaddr-size, align));
-			//align = mmz_grain_align(align)/MMZ_GRAIN;
-			//start = mmz_pos2phy_addr(mmz, j - align);
-			start = mmz_pos2phy_addr(mmz, j);
-			if((start_highaddr - len <= start) && (start <= start_highaddr - size)){
-				fixed_len = len;
-				fixed_start = start;
-				break;
-			}				
-						
-			mmz_trace(1,"fixed_region: start=0x%08lX, len=%luKB", fixed_start, fixed_len/SZ_1K);
-		}
-	}
-
-	*region_len = fixed_len;
-
-	return fixed_start;
-}
-
-static int _do_mmb_alloc(hil_mmb_t *mmb)
-{
-	hil_mmb_t *p=NULL;
+	fyl_mmb_t *p=NULL;
 	mmz_trace_func();
 
 	/* add mmb sorted */
@@ -462,23 +327,23 @@ static int _do_mmb_alloc(hil_mmb_t *mmb)
 	}
 	list_add(&mmb->list, p->list.prev);
 
-	mmz_trace(1,HIL_MMB_FMT_S,hil_mmb_fmt_arg(mmb));
+	mmz_trace(1,FYL_MMB_FMT_S,fyl_mmb_fmt_arg(mmb));
 
 	return 0;
 }
 
-static hil_mmb_t *__mmb_alloc(const char *name, unsigned long size, unsigned long align, 
-		unsigned long gfp, const char *mmz_name, hil_mmz_t *_user_mmz)
+static fyl_mmb_t *__mmb_alloc(const char *name, unsigned long size, unsigned long align, 
+		unsigned long gfp, const char *mmz_name, fyl_mmz_t *_user_mmz)
 {
-	hil_mmz_t *mmz;
-	hil_mmb_t *mmb;
+	fyl_mmz_t *mmz;
+	fyl_mmb_t *mmb;
 
 	unsigned long start;
 	unsigned long region_len;
 
 	unsigned long fixed_start=0;
 	unsigned long fixed_len=~1;
-	hil_mmz_t *fixed_mmz=NULL;
+	fyl_mmz_t *fixed_mmz=NULL;
 
 	mmz_trace_func();
 
@@ -494,7 +359,7 @@ static hil_mmb_t *__mmb_alloc(const char *name, unsigned long size, unsigned lon
 	begin_list_for_each_mmz(mmz, gfp, mmz_name)
 		if(_user_mmz!=NULL && _user_mmz!=mmz)
 			continue;
-		start = _find_fixed_region(&region_len, mmz, size, align);
+		start = _find_fixed_region(&region_len, mmz, size, align, LOW_TO_HIGH);
 		if( (fixed_len > region_len) && (start!=0)) {
 			fixed_len = region_len;
 			fixed_start = start;
@@ -506,21 +371,16 @@ static hil_mmb_t *__mmb_alloc(const char *name, unsigned long size, unsigned lon
 		return NULL;
 	}
 
-	mmb = kmalloc(sizeof(hil_mmb_t), GFP_KERNEL);
+	mmb = kzalloc(sizeof(*mmb), GFP_KERNEL);
 	if (mmb == NULL){
 		return NULL;
 	}
 
-	memset(mmb, 0, sizeof(hil_mmb_t));
 	mmb->zone = fixed_mmz;
 	mmb->phys_addr = fixed_start;
 	mmb->length = size;
 	mmb->id = ++mmb_number;
-	if(name)
-		strncpy(mmb->name, name, HIL_MMB_NAME_LEN);
-	else 
-		strncpy(mmb->name, "<null>", HIL_MMB_NAME_LEN);
-    mmb->name[HIL_MMB_NAME_LEN] = '\0';
+	strscpy(mmb->name, name ? name : "<null>");
 
 	if(_do_mmb_alloc(mmb)) {
 		kfree(mmb);
@@ -530,19 +390,18 @@ static hil_mmb_t *__mmb_alloc(const char *name, unsigned long size, unsigned lon
 	return mmb;
 }
 
-static hil_mmb_t *__mmb_alloc_v2(const char *name, unsigned long size, unsigned long align, unsigned long gfp, 
-			const char *mmz_name, hil_mmz_t *_user_mmz, unsigned int order)
+static fyl_mmb_t *__mmb_alloc_v2(const char *name, unsigned long size, unsigned long align, unsigned long gfp, 
+			const char *mmz_name, fyl_mmz_t *_user_mmz, unsigned int order)
 {
-	hil_mmz_t *mmz;
-	hil_mmb_t *mmb;
-	int i;
+	fyl_mmz_t *mmz;
+	fyl_mmb_t *mmb;
 
 	unsigned long start = 0;
 	unsigned long region_len = 0;
 
 	unsigned long fixed_start=0;
 	unsigned long fixed_len=~1;
-	hil_mmz_t *fixed_mmz=NULL;
+	fyl_mmz_t *fixed_mmz=NULL;
 
 	mmz_trace_func();
 
@@ -560,27 +419,14 @@ static hil_mmb_t *__mmb_alloc_v2(const char *name, unsigned long size, unsigned 
 			continue;
 			
 		if(mmz->alloc_type == SLAB_ALLOC){
-			if((size-1) & size){
-				for(i = 1; i <= 32; i++){
-					if(!((size >> i) & ~0)){
-						size = 1 << i;	
-						break;
-					}						
-				}	
-					
-			}
-				
+			size = roundup_pow_of_two(size);
 		}
-		else if(mmz->alloc_type == EQ_BLOCK_ALLOC){
+		else if(mmz->alloc_type == EQ_BLOCK_ALLOC && mmz->block_align){
 			size = mmz_align2(size,mmz->block_align);
 		}	
 			
 			
-		if(order == LOW_TO_HIGH){			
-			start = _find_fixed_region(&region_len, mmz, size, align);
-		}
-		else if(order == HIGH_TO_LOW)
-			start = _find_fixed_region_from_highaddr(&region_len, mmz, size, align);
+		start = _find_fixed_region(&region_len, mmz, size, align, order);
 		if( (fixed_len > region_len) && (start!=0)) {
 			fixed_len = region_len;
 			fixed_start = start;
@@ -592,21 +438,17 @@ static hil_mmb_t *__mmb_alloc_v2(const char *name, unsigned long size, unsigned 
 		return NULL;
 	}
 
-	mmb = kmalloc(sizeof(hil_mmb_t), GFP_KERNEL);
+	mmb = kzalloc(sizeof(*mmb), GFP_KERNEL);
 	if (mmb == NULL) {
 	    return NULL;
 	}
 
-	memset(mmb, 0, sizeof(hil_mmb_t));
 	mmb->zone = fixed_mmz;
 	mmb->phys_addr = fixed_start;
 	mmb->length = size;
 	mmb->order = order;
-	if(name)
-		strncpy(mmb->name, name, HIL_MMB_NAME_LEN);
-	else 
-		strncpy(mmb->name, "<null>",strlen("<null>"));
-    mmb->name[HIL_MMB_NAME_LEN] = '\0';
+	mmb->id = ++mmb_number;
+	strscpy(mmb->name, name ? name : "<null>");
 
 	if(_do_mmb_alloc(mmb)) {
 		kfree(mmb);
@@ -616,10 +458,10 @@ static hil_mmb_t *__mmb_alloc_v2(const char *name, unsigned long size, unsigned 
 	return mmb;
 }
 
-hil_mmb_t *hil_mmb_alloc(const char *name, unsigned long size, unsigned long align, 
+fyl_mmb_t *fyl_mmb_alloc(const char *name, unsigned long size, unsigned long align, 
 		unsigned long gfp, const char *mmz_name)
 {
-	hil_mmb_t *mmb;
+	fyl_mmb_t *mmb;
 
 	down(&mmz_lock);
 	mmb = __mmb_alloc(name, size, align, gfp, mmz_name, NULL);
@@ -627,12 +469,12 @@ hil_mmb_t *hil_mmb_alloc(const char *name, unsigned long size, unsigned long ali
 
 	return mmb;
 }
-EXPORT_SYMBOL(hil_mmb_alloc);
+EXPORT_SYMBOL(fyl_mmb_alloc);
 
-hil_mmb_t *hil_mmb_alloc_v2(const char *name, unsigned long size, unsigned long align, 
+fyl_mmb_t *fyl_mmb_alloc_v2(const char *name, unsigned long size, unsigned long align, 
 		unsigned long gfp, const char *mmz_name, unsigned int order)
 {
-	hil_mmb_t *mmb;
+	fyl_mmb_t *mmb;
 
 	down(&mmz_lock);
 	mmb = __mmb_alloc_v2(name, size, align, gfp, mmz_name, NULL, order);
@@ -640,12 +482,12 @@ hil_mmb_t *hil_mmb_alloc_v2(const char *name, unsigned long size, unsigned long 
 
 	return mmb;
 }
-EXPORT_SYMBOL(hil_mmb_alloc_v2);
+EXPORT_SYMBOL(fyl_mmb_alloc_v2);
 
-hil_mmb_t *hil_mmb_alloc_in(const char *name, unsigned long size, unsigned long align, 
-		hil_mmz_t *_user_mmz)
+fyl_mmb_t *fyl_mmb_alloc_in(const char *name, unsigned long size, unsigned long align, 
+		fyl_mmz_t *_user_mmz)
 {
-	hil_mmb_t *mmb;
+	fyl_mmb_t *mmb;
 
 	if(_user_mmz==NULL)
 		return NULL;
@@ -657,10 +499,10 @@ hil_mmb_t *hil_mmb_alloc_in(const char *name, unsigned long size, unsigned long 
 	return mmb;
 }
 
-hil_mmb_t *hil_mmb_alloc_in_v2(const char *name, unsigned long size, unsigned long align, 
-		hil_mmz_t *_user_mmz, unsigned int order)
+fyl_mmb_t *fyl_mmb_alloc_in_v2(const char *name, unsigned long size, unsigned long align, 
+		fyl_mmz_t *_user_mmz, unsigned int order)
 {
-	hil_mmb_t *mmb;
+	fyl_mmb_t *mmb;
 
 	if(_user_mmz==NULL)
 		return NULL;
@@ -672,13 +514,13 @@ hil_mmb_t *hil_mmb_alloc_in_v2(const char *name, unsigned long size, unsigned lo
 	return mmb;
 }
 
-static void *_mmb_map2kern(hil_mmb_t *mmb, int cached)
+static void *_mmb_map2kern(fyl_mmb_t *mmb, int cached)
 {
-	if(mmb->flags & HIL_MMB_MAP2KERN) {
-		if((cached*HIL_MMB_MAP2KERN_CACHED) != (mmb->flags&HIL_MMB_MAP2KERN_CACHED)) {
-			printk(KERN_ERR "mmb<%s> already kernel-mapped %s, can not be re-mapped as %s.",
+	if(mmb->flags & FYL_MMB_MAP2KERN) {
+		if((cached*FYL_MMB_MAP2KERN_CACHED) != (mmb->flags&FYL_MMB_MAP2KERN_CACHED)) {
+			printk(KERN_ERR "mmb<%s> already kernel-mapped %s, can not be re-mapped as %s.\n",
 					mmb->name,
-					(mmb->flags&HIL_MMB_MAP2KERN_CACHED) ? "cached" : "non-cached",
+					(mmb->flags&FYL_MMB_MAP2KERN_CACHED) ? "cached" : "non-cached",
 					(cached) ? "cached" : "non-cached" );
 			return NULL;
 		}
@@ -689,26 +531,22 @@ static void *_mmb_map2kern(hil_mmb_t *mmb, int cached)
 	}
 
 	if(cached) {
-		mmb->flags |= HIL_MMB_MAP2KERN_CACHED;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3,18,10)		
-		mmb->kvirt = ioremap_cached(mmb->phys_addr, mmb->length);
-#else
+		mmb->flags |= FYL_MMB_MAP2KERN_CACHED;
 		mmb->kvirt = ioremap_cache(mmb->phys_addr, mmb->length);
-#endif
 	} else {
-		mmb->flags &= ~HIL_MMB_MAP2KERN_CACHED;
-		mmb->kvirt = ioremap_nocache(mmb->phys_addr, mmb->length);
+		mmb->flags &= ~FYL_MMB_MAP2KERN_CACHED;
+		mmb->kvirt = ioremap(mmb->phys_addr, mmb->length);
 	}
 
 	if(mmb->kvirt) {
-	       	mmb->flags |= HIL_MMB_MAP2KERN;
+	       	mmb->flags |= FYL_MMB_MAP2KERN;
 		mmb->map_ref++;
 	}
 
 	return mmb->kvirt;
 }
 
-void *hil_mmb_map2kern(hil_mmb_t *mmb)
+void *fyl_mmb_map2kern(fyl_mmb_t *mmb)
 {
 	void *p;
 	 
@@ -721,9 +559,9 @@ void *hil_mmb_map2kern(hil_mmb_t *mmb)
 
 	return p;
 }
-EXPORT_SYMBOL(hil_mmb_map2kern);
+EXPORT_SYMBOL(fyl_mmb_map2kern);
 
-void *hil_mmb_map2kern_cached(hil_mmb_t *mmb)
+void *fyl_mmb_map2kern_cached(fyl_mmb_t *mmb)
 {
 	void *p;
 
@@ -736,60 +574,36 @@ void *hil_mmb_map2kern_cached(hil_mmb_t *mmb)
 
 	return p;
 }
-EXPORT_SYMBOL(hil_mmb_map2kern_cached);
+EXPORT_SYMBOL(fyl_mmb_map2kern_cached);
 
-int hil_mmb_flush_dcache_byaddr(void *kvirt, unsigned long phys_addr, 
+int fyl_mmb_flush_dcache_byaddr(void *kvirt, unsigned long phys_addr, 
     unsigned long length)
 {
 	if (NULL == kvirt)
 		return -EINVAL;
 	
-	/*Use flush range to instead flush_cache_all, because flush_cache_all only flush
-	  local cpu. And on_each_cpu macro cannot used to flush all cpus with irq disabled.*/
-#if (HICHIP==0x3518E200)
-        __cpuc_flush_dcache_area(kvirt, length);
-#else
-        /* flush without clean */
-        __cpuc_flush_dcache_area(kvirt, length);
-        //dmac_map_area(kvirt, length, DMA_TO_DEVICE);
-#endif
+	/* clean and invalidate; the Cortex-A7's L2 is included */
+	__cpuc_flush_dcache_area(kvirt, length);
 
-#if defined(CONFIG_CACHE_HIL2V200) || defined(CONFIG_CACHE_L2X0)
-	/*flush l2 cache, use paddr*/
-	/* if length > L2 cache size, then this interface will call <outer_flush_all> */
-	outer_flush_range(phys_addr, phys_addr + length);
-#endif
 	return 0;
 }
-EXPORT_SYMBOL(hil_mmb_flush_dcache_byaddr);
+EXPORT_SYMBOL(fyl_mmb_flush_dcache_byaddr);
 
-int hil_mmb_invalid_cache_byaddr(void *kvirt, unsigned long phys_addr, unsigned long length)
+int fyl_mmb_invalid_cache_byaddr(void *kvirt, unsigned long phys_addr, unsigned long length)
 {
 	if (NULL == kvirt)
 		return -EINVAL;
 
-    /* dmac_map_area is invalid in  hi3518ev200 kernel, arm9 is not supported yet */
-	#if (HICHIP==0x3518E200)
-		__cpuc_flush_dcache_area(kvirt, length);
-	#else
-		/* flush without clean */
-		dmac_map_area(kvirt, length, DMA_FROM_DEVICE);
-	#endif
-  
-#if defined(CONFIG_CACHE_HIL2V200) || defined(CONFIG_CACHE_L2X0)
-        /*invalid l2 cache, use paddr*/
-        /* if length > L2 cache size, then this interface will call <outer_flush_all> */        
-        outer_inv_range(phys_addr, phys_addr + length);
-#endif
+	__cpuc_flush_dcache_area(kvirt, length);
 
 	return 0;
 }
-EXPORT_SYMBOL(hil_mmb_invalid_cache_byaddr);
+EXPORT_SYMBOL(fyl_mmb_invalid_cache_byaddr);
 
 
-static int _mmb_free(hil_mmb_t *mmb);
+static int _mmb_free(fyl_mmb_t *mmb);
 
-int hil_mmb_unmap(hil_mmb_t *mmb)
+int fyl_mmb_unmap(fyl_mmb_t *mmb)
 {
 	int ref;
 
@@ -798,16 +612,11 @@ int hil_mmb_unmap(hil_mmb_t *mmb)
 
 	down(&mmz_lock);
 
-	if (mmb->flags & HIL_MMB_MAP2KERN_CACHED) {
+	if (mmb->flags & FYL_MMB_MAP2KERN_CACHED) {
 		__cpuc_flush_dcache_area((void *)mmb->kvirt, (size_t)mmb->length);
-#if defined(CONFIG_CACHE_HIL2V200) || defined(CONFIG_CACHE_L2X0)
-        /* flush without clean */
-		//dmac_map_area(mmb->kvirt, mmb->length, DMA_TO_DEVICE);
-		outer_flush_range(mmb->phys_addr, mmb->phys_addr + mmb->length);
-#endif
 	}
 
-	if(mmb->flags & HIL_MMB_MAP2KERN) {
+	if(mmb->flags & FYL_MMB_MAP2KERN) {
 		ref = --mmb->map_ref;
 		if(mmb->map_ref !=0) {
 			up(&mmz_lock);
@@ -818,10 +627,10 @@ int hil_mmb_unmap(hil_mmb_t *mmb)
 	}
 
 	mmb->kvirt = NULL;
-	mmb->flags &= ~HIL_MMB_MAP2KERN;
-	mmb->flags &= ~HIL_MMB_MAP2KERN_CACHED;
+	mmb->flags &= ~FYL_MMB_MAP2KERN;
+	mmb->flags &= ~FYL_MMB_MAP2KERN_CACHED;
 
-	if((mmb->flags & HIL_MMB_RELEASED) && mmb->phy_ref ==0) {
+	if((mmb->flags & FYL_MMB_RELEASED) && mmb->phy_ref ==0) {
 		_mmb_free(mmb);
 	}
 
@@ -829,9 +638,9 @@ int hil_mmb_unmap(hil_mmb_t *mmb)
 
 	return 0;
 }
-EXPORT_SYMBOL(hil_mmb_unmap);
+EXPORT_SYMBOL(fyl_mmb_unmap);
 
-int hil_mmb_get(hil_mmb_t *mmb)
+int fyl_mmb_get(fyl_mmb_t *mmb)
 {
 	int ref;
 
@@ -840,8 +649,8 @@ int hil_mmb_get(hil_mmb_t *mmb)
 
 	down(&mmz_lock);
 
-	if(mmb->flags & HIL_MMB_RELEASED)
-		printk(KERN_WARNING "hil_mmb_get: amazing, mmb<%s> is released!\n", mmb->name);
+	if(mmb->flags & FYL_MMB_RELEASED)
+		printk(KERN_WARNING "fyl_mmb_get: amazing, mmb<%s> is released!\n", mmb->name);
 	ref = ++mmb->phy_ref;
 
 	up(&mmz_lock);
@@ -849,15 +658,10 @@ int hil_mmb_get(hil_mmb_t *mmb)
 	return ref;
 }
 
-static int _mmb_free(hil_mmb_t *mmb)
+static int _mmb_free(fyl_mmb_t *mmb)
 {
-	if (mmb->flags & HIL_MMB_MAP2KERN_CACHED) {
+	if (mmb->flags & FYL_MMB_MAP2KERN_CACHED) {
 		__cpuc_flush_dcache_area((void *)mmb->kvirt, (size_t)mmb->length);
-#if defined(CONFIG_CACHE_HIL2V200) || defined(CONFIG_CACHE_L2X0)
-        /* flush without clean */
-		//dmac_map_area(mmb->kvirt, mmb->length, DMA_TO_DEVICE);
-		outer_flush_range(mmb->phys_addr, mmb->phys_addr + mmb->length);
-#endif
 	}
 	list_del(&mmb->list);
 	kfree(mmb);
@@ -865,7 +669,7 @@ static int _mmb_free(hil_mmb_t *mmb)
 	return 0;
 }
 
-int hil_mmb_put(hil_mmb_t *mmb)
+int fyl_mmb_put(fyl_mmb_t *mmb)
 {
 	int ref;
 
@@ -874,12 +678,12 @@ int hil_mmb_put(hil_mmb_t *mmb)
 
 	down(&mmz_lock);
 
-	if(mmb->flags & HIL_MMB_RELEASED)
-		printk(KERN_WARNING "hil_mmb_put: amazing, mmb<%s> is released!\n", mmb->name);
+	if(mmb->flags & FYL_MMB_RELEASED)
+		printk(KERN_WARNING "fyl_mmb_put: amazing, mmb<%s> is released!\n", mmb->name);
 
 	ref = --mmb->phy_ref;
 	
-	if((mmb->flags & HIL_MMB_RELEASED) && mmb->phy_ref ==0 && mmb->map_ref ==0) {
+	if((mmb->flags & FYL_MMB_RELEASED) && mmb->phy_ref ==0 && mmb->map_ref ==0) {
 		_mmb_free(mmb);
 	}
 
@@ -888,33 +692,33 @@ int hil_mmb_put(hil_mmb_t *mmb)
 	return ref;
 }
 
-int hil_mmb_free(hil_mmb_t *mmb)
+int fyl_mmb_free(fyl_mmb_t *mmb)
 {
 	mmz_trace_func();
 	if(mmb == NULL)
 		return -1;
-	mmz_trace(1,HIL_MMB_FMT_S,hil_mmb_fmt_arg(mmb));
+	mmz_trace(1,FYL_MMB_FMT_S,fyl_mmb_fmt_arg(mmb));
 	down(&mmz_lock);
 
-	if(mmb->flags & HIL_MMB_RELEASED) {
-		printk(KERN_WARNING "hil_mmb_free: amazing, mmb<%s> is released before, but still used!\n", mmb->name);
+	if(mmb->flags & FYL_MMB_RELEASED) {
+		printk(KERN_WARNING "fyl_mmb_free: amazing, mmb<%s> is released before, but still used!\n", mmb->name);
 
 		up(&mmz_lock);
 		return 0;
 	}
 
 	if(mmb->phy_ref >0) {
-		printk(KERN_WARNING "hil_mmb_free: free mmb<%s> delayed for which ref-count is %d!\n",
+		printk(KERN_WARNING "fyl_mmb_free: free mmb<%s> delayed for which ref-count is %d!\n",
 				mmb->name, mmb->map_ref);
-		mmb->flags |= HIL_MMB_RELEASED;
+		mmb->flags |= FYL_MMB_RELEASED;
 		up(&mmz_lock);
 		return 0;
 	}
 
-	if(mmb->flags & HIL_MMB_MAP2KERN) {
-		printk(KERN_WARNING "hil_mmb_free: free mmb<%s> delayed for which is kernel-mapped to 0x%p with map_ref %d!\n",
+	if(mmb->flags & FYL_MMB_MAP2KERN) {
+		printk(KERN_WARNING "fyl_mmb_free: free mmb<%s> delayed for which is kernel-mapped to 0x%p with map_ref %d!\n",
 				mmb->name, mmb->kvirt, mmb->map_ref);
-		mmb->flags |= HIL_MMB_RELEASED;
+		mmb->flags |= FYL_MMB_RELEASED;
 		up(&mmz_lock);
 		return 0;
 	}
@@ -922,13 +726,13 @@ int hil_mmb_free(hil_mmb_t *mmb)
 	up(&mmz_lock);
 	return 0;
 }
-EXPORT_SYMBOL(hil_mmb_free);
+EXPORT_SYMBOL(fyl_mmb_free);
 
 #define MACH_MMB(p, val, member) do{\
-	hil_mmz_t *__mach_mmb_zone__; \
+	fyl_mmz_t *__mach_mmb_zone__; \
 	(p) = NULL;\
 	list_for_each_entry(__mach_mmb_zone__,&mmz_list, list) { \
-		hil_mmb_t *__mach_mmb__;\
+		fyl_mmb_t *__mach_mmb__;\
 		list_for_each_entry(__mach_mmb__,&__mach_mmb_zone__->mmb_list, list) { \
 			if(__mach_mmb__->member == (val)){ \
 				(p) = __mach_mmb__; \
@@ -939,19 +743,19 @@ EXPORT_SYMBOL(hil_mmb_free);
 	} \
 }while(0)
 
-hil_mmb_t *hil_mmb_getby_phys(unsigned long addr)
+fyl_mmb_t *fyl_mmb_getby_phys(unsigned long addr)
 {
-	hil_mmb_t *p;
+	fyl_mmb_t *p;
 	down(&mmz_lock);
 	MACH_MMB(p, addr, phys_addr);
 	up(&mmz_lock);
 	return p;
 }
-EXPORT_SYMBOL(hil_mmb_getby_phys);
+EXPORT_SYMBOL(fyl_mmb_getby_phys);
 
-hil_mmb_t *hil_mmb_getby_kvirt(void *virt)
+fyl_mmb_t *fyl_mmb_getby_kvirt(void *virt)
 {
-	hil_mmb_t *p;
+	fyl_mmb_t *p;
 
 	if(virt == NULL)
 		return NULL;
@@ -962,13 +766,13 @@ hil_mmb_t *hil_mmb_getby_kvirt(void *virt)
 
 	return p;
 }
-EXPORT_SYMBOL(hil_mmb_getby_kvirt);
+EXPORT_SYMBOL(fyl_mmb_getby_kvirt);
 
 #define MACH_MMB_2(p, val, Outoffset) do{\
-	hil_mmz_t *__mach_mmb_zone__; \
+	fyl_mmz_t *__mach_mmb_zone__; \
 	(p) = NULL;\
 	list_for_each_entry(__mach_mmb_zone__,&mmz_list, list) { \
-		hil_mmb_t *__mach_mmb__;\
+		fyl_mmb_t *__mach_mmb__;\
 		list_for_each_entry(__mach_mmb__,&__mach_mmb_zone__->mmb_list, list) { \
 			if ((__mach_mmb__->phys_addr <= (val)) && ((__mach_mmb__->length + __mach_mmb__->phys_addr) > (val))){ \
 				(p) = __mach_mmb__; \
@@ -982,9 +786,9 @@ EXPORT_SYMBOL(hil_mmb_getby_kvirt);
 
 
 
-hil_mmb_t *hil_mmb_getby_phys_2(unsigned long addr, unsigned long *Outoffset)
+fyl_mmb_t *fyl_mmb_getby_phys_2(unsigned long addr, unsigned long *Outoffset)
 {
-	hil_mmb_t *p;
+	fyl_mmb_t *p;
 
 	down(&mmz_lock);
 	MACH_MMB_2(p, addr, *Outoffset);
@@ -992,9 +796,30 @@ hil_mmb_t *hil_mmb_getby_phys_2(unsigned long addr, unsigned long *Outoffset)
 	return p;
 }
 
-hil_mmz_t *hil_mmz_find(unsigned long gfp, const char *mmz_name)
+
+EXPORT_SYMBOL(fyl_mmb_getby_phys_2);
+
+/* names[] are FYL_MMZ_NAME_LEN + 1 long; the anonymous zone's comes as "" */
+int fyl_mmz_get_zone_names(char *names[], int max)
 {
-	hil_mmz_t *p;
+	fyl_mmz_t *p;
+	int n = 0;
+
+	down(&mmz_lock);
+	list_for_each_entry(p, &mmz_list, list) {
+		if (n >= max)
+			break;
+		strcpy(names[n++], strcmp(p->name, "anonymous") ? p->name : "");
+	}
+	up(&mmz_lock);
+
+	return n;
+}
+EXPORT_SYMBOL(fyl_mmz_get_zone_names);
+
+fyl_mmz_t *fyl_mmz_find(unsigned long gfp, const char *mmz_name)
+{
+	fyl_mmz_t *p;
 
 	down(&mmz_lock);
 	begin_list_for_each_mmz(p, gfp, mmz_name)
@@ -1012,9 +837,8 @@ hil_mmz_t *hil_mmz_find(unsigned long gfp, const char *mmz_name)
  */
 static int media_mem_parse_cmdline(char *s)
 {
-	hil_mmz_t *zone = NULL;
+	fyl_mmz_t *zone = NULL;
 	char *line;
-	unsigned long phys_end = 0;
 
 	while( (line = strsep(&s,":")) !=NULL) {
 		int i;
@@ -1029,30 +853,18 @@ static int media_mem_parse_cmdline(char *s)
 			if (++i == ARRAY_SIZE(argv)) break;
 		
 		if (i == 4) {
-			zone = hil_mmz_create("null",0,0,0);
+			zone = fyl_mmz_create("null",0,0,0);
 			if (zone == NULL)
 				continue;
-            /* glibc unsupport strlcpy function */
-#if 0    
-            strlcpy(zone->name, argv[0], HIL_MMZ_NAME_LEN);
-#else
-            strncpy(zone->name, argv[0], HIL_MMZ_NAME_LEN);
-            (zone->name)[HIL_MMZ_NAME_LEN] = '\0';
-#endif
+        	strscpy(zone->name, argv[0]);
 			zone->gfp = _strtoul_ex(argv[1], NULL, 0);
 			zone->phys_start = _strtoul_ex(argv[2], NULL, 0);
 			zone->nbytes = _strtoul_ex(argv[3], NULL, 0);
 		} else if (i == 6) {
-			zone = hil_mmz_create_v2("null",0,0,0,0,0);
+			zone = fyl_mmz_create_v2("null",0,0,0,0,0);
 			if (zone == NULL)
 				continue;
-            /* glibc unsupport strlcpy function */
-#if 0    
-            strlcpy(zone->name, argv[0], HIL_MMZ_NAME_LEN);
-#else
-            strncpy(zone->name, argv[0], HIL_MMZ_NAME_LEN);
-            (zone->name)[HIL_MMZ_NAME_LEN] = '\0';
-#endif
+        	strscpy(zone->name, argv[0]);
 			zone->gfp = _strtoul_ex(argv[1], NULL, 0);
 			zone->phys_start = _strtoul_ex(argv[2], NULL, 0);
 			zone->nbytes = _strtoul_ex(argv[3], NULL, 0);
@@ -1062,25 +874,14 @@ static int media_mem_parse_cmdline(char *s)
 			printk(KERN_ERR "MMZ: your parameter num is not correct!\n");	
 			continue;
 		}
-		mmz_info_phys_start = zone->phys_start + zone->nbytes - 0x2000;	
-		if (hil_mmz_register(zone)) {
-			printk(KERN_WARNING "Add MMZ failed: " HIL_MMZ_FMT_S "\n", hil_mmz_fmt_arg(zone));
-			hil_mmz_destroy(zone);
+		/* the last page of the address space stays out */
+		if (zone->nbytes > PAGE_SIZE && zone->phys_start + zone->nbytes == 0)
+			zone->nbytes -= PAGE_SIZE;
+		if (fyl_mmz_register(zone)) {
+			printk(KERN_WARNING "Add MMZ failed: " FYL_MMZ_FMT_S "\n", fyl_mmz_fmt_arg(zone));
+			fyl_mmz_destroy(zone);
 		}
-		// if phys_end is 0xFFFFFFFF (32bit)
-        phys_end = (zone->phys_start + zone->nbytes);
-        if ((phys_end == 0) && (zone->nbytes >= PAGE_SIZE))
-        {
-            // reserve last PAGE_SIZE memory
-            zone->nbytes = zone->nbytes - PAGE_SIZE;
-        }
-        // if phys_end exceed 0xFFFFFFFF (32bit), wraping error
-        if (zone->phys_start > phys_end && (phys_end != 0))
-        {
-            printk(KERN_ERR "MMZ: parameter is not correct! Address exceeds 0xFFFFFFFF\n");
-            return -1;
-        }
-        
+
 		zone = NULL;
 	}
 
@@ -1090,16 +891,9 @@ static int media_mem_parse_cmdline(char *s)
 
 #define MEDIA_MEM_NAME  "media-mem"
 
-#ifdef CONFIG_PROC_FS
-
-int get_mmz_info_phys_start(void)
+static int mmz_read_proc(struct seq_file *sfile)
 {
-	return mmz_info_phys_start;
-}
-
-int mmz_read_proc(struct seq_file *sfile)
-{
-	hil_mmz_t *p;
+	fyl_mmz_t *p;
 	int len = 0;
 	unsigned int zone_number = 0;
 	unsigned int block_number = 0;
@@ -1111,13 +905,13 @@ int mmz_read_proc(struct seq_file *sfile)
 
 	down(&mmz_lock);
 	list_for_each_entry(p,&mmz_list, list) {
-		hil_mmb_t *mmb;
-		seq_printf(sfile, "+---ZONE: " HIL_MMZ_FMT_S "\n", hil_mmz_fmt_arg(p));
+		fyl_mmb_t *mmb;
+		seq_printf(sfile, "+---ZONE: " FYL_MMZ_FMT_S "\n", fyl_mmz_fmt_arg(p));
 		mmz_total_size += p->nbytes / 1024;
 		++zone_number;
 
 		list_for_each_entry(mmb,&p->mmb_list, list) {
-			seq_printf(sfile, "   |-MMB: " HIL_MMB_FMT_S "\n", hil_mmb_fmt_arg(mmb));
+			seq_printf(sfile, "   |-MMB: " FYL_MMB_FMT_S "\n", fyl_mmb_fmt_arg(mmb));
 			used_size += mmb->length / 1024;
 			++block_number;
 		}
@@ -1153,10 +947,8 @@ static ssize_t mmz_write_proc(struct file *file, const char __user *buffer,
 
 	memset(buf, 0, sizeof(buf));
 	if (copy_from_user(buf, buffer, count))
-	{
-        printk("\nmmz_userdev_ioctl: copy_from_user error.\n");
-		return 0;
-	}
+		return -EFAULT;
+	strim(buf);
 	media_mem_parse_cmdline(buf);
 
 	return count;
@@ -1164,44 +956,22 @@ static ssize_t mmz_write_proc(struct file *file, const char __user *buffer,
 
 #define MMZ_PROC_ROOT  NULL
 
-static const struct seq_operations mmz_seq_ops = {
-	.start = mmz_seq_start,
-	.next = mmz_seq_next,
-	.stop = mmz_seq_stop,
-	.show = mmz_seq_show
-};
+static int mmz_seq_show(struct seq_file *sfile, void *v)
+{
+	return mmz_read_proc(sfile);
+}
 
 static int mmz_proc_open(struct inode *inode, struct file *file)
 {
-	return seq_open(file, &mmz_seq_ops);
+	return single_open(file, mmz_seq_show, NULL);
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 10, 0)
-
-static struct file_operations mmz_proc_ops = {
-	.owner = THIS_MODULE,
-	.open = mmz_proc_open,
-	.read = seq_read,
-	.release = seq_release
-};
-static int __init media_mem_proc_init(void)
-{
-	struct proc_dir_entry *p;
-	p = create_proc_entry(MEDIA_MEM_NAME, 0644, MMZ_PROC_ROOT);
-	if(p == NULL)
-		return -1;
-	p->write_proc = mmz_write_proc;
-	p->proc_fops = &mmz_proc_ops;
-    return 0;
-}
-#else
-
-static struct file_operations mmz_proc_ops = {
-	.owner = THIS_MODULE,
-	.open = mmz_proc_open,
-	.read = seq_read,
-	.write = mmz_write_proc,
-	.release = seq_release
+static const struct proc_ops mmz_proc_ops = {
+	.proc_open = mmz_proc_open,
+	.proc_read = seq_read,
+	.proc_write = mmz_write_proc,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release
 };
 
 static int __init media_mem_proc_init(void)
@@ -1211,92 +981,62 @@ static int __init media_mem_proc_init(void)
     p = proc_create(MEDIA_MEM_NAME, 0, MMZ_PROC_ROOT, &mmz_proc_ops); 
     if (!p){
         printk(KERN_ERR "Create mmz proc fail!\n");
-        return -1;
+        return -ENOMEM;
     }
     return 0;
 }
-#endif
 
-static void __exit media_mem_proc_exit(void)
+static void media_mem_proc_exit(void)
 {
 	remove_proc_entry(MEDIA_MEM_NAME, MMZ_PROC_ROOT);
 }
 
-#else
-static int __init media_mem_proc_init(void){ return 0; }
-static void __exit media_mem_proc_exit(void){ }
-
-#endif /* CONFIG_PROC_FS */
-
 #define MMZ_SETUP_CMDLINE_LEN 256
 
-#ifndef MODULE
-
-static char __initdata setup_zones[MMZ_SETUP_CMDLINE_LEN+1] = CONFIG_HISILICON_MMZ_DEFAULT;
-static int __init parse_kern_cmdline(char *line)
-{
-    /* glibc unsupport strlcpy function */
-#if 0    
-	strlcpy(setup_zones, line, sizeof(setup_zones));
-#else
-    strncpy(setup_zones, line, MMZ_SETUP_CMDLINE_LEN);
-    setup_zones[MMZ_SETUP_CMDLINE_LEN] = '\0';
-#endif
-	return 1;
-}
-__setup("mmz=", parse_kern_cmdline);
-
-#else
-static char setup_zones[MMZ_SETUP_CMDLINE_LEN+1]={'\0'};
+static char setup_zones[MMZ_SETUP_CMDLINE_LEN+1];
 module_param_string(mmz, setup_zones, MMZ_SETUP_CMDLINE_LEN+1, 0600);
 MODULE_PARM_DESC(mmz,"mmz=name,0,start,size,type,eqsize:[others]");
-#endif
+
+static void mmz_free_zones(void)
+{
+	fyl_mmz_t *p, *n;
+
+	list_for_each_entry_safe(p, n, &mmz_list, list) {
+		if (!fyl_mmz_unregister(p))
+			fyl_mmz_destroy(p);
+	}
+}
 
 static int __init media_mem_init(void)
 {
-    int ret = 0;
+	int ret;
 
-	printk(KERN_INFO "Hisilicon Media Memory Zone Manager\n");
-
-	media_mem_proc_init();
-
-	//media_mem_parse_cmdline(setup_zones);
 	ret = media_mem_parse_cmdline(setup_zones);
-    if (ret < 0)
-        return ret;
+	if (ret)
+		goto err_zones;
 
-	//kcom_mmz_register();
+	ret = media_mem_proc_init();
+	if (ret)
+		goto err_zones;
 
-	mmz_userdev_init();
+	ret = mmz_userdev_init();
+	if (ret)
+		goto err_proc;
 
 	return 0;
-}
 
-#ifdef MODULE
-
-static void __exit mmz_exit_check(void)
-{
-    hil_mmz_t *pmmz;
-    struct list_head *p, *n;
-
-    mmz_trace_func();
-    
-    list_for_each_safe(p, n, &mmz_list) {
-        pmmz = list_entry(p,hil_mmz_t,list);
-        printk(KERN_WARNING "MMZ force removed: " HIL_MMZ_FMT_S "\n", hil_mmz_fmt_arg(pmmz));
-        hil_mmz_unregister(pmmz);
-    }
+err_proc:
+	media_mem_proc_exit();
+err_zones:
+	mmz_free_zones();
+	return ret;
 }
 
 static void __exit media_mem_exit(void)
 {
 	mmz_userdev_exit();
-
-	//kcom_mmz_unregister();
-
-	mmz_exit_check();
-
 	media_mem_proc_exit();
+	mmz_free_zones();
 }
 
 module_init(media_mem_init);
@@ -1304,11 +1044,4 @@ module_exit(media_mem_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Hisilicon");
-
-#else
-
-subsys_initcall(media_mem_init);
-
-#endif
-
-EXPORT_SYMBOL(hil_mmb_getby_phys_2);
+MODULE_DESCRIPTION("Media memory zones of Molchip's MPP");
