@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 ifneq ($(KERNELRELEASE),)
 obj-m := fh_media.o
-fh_media-y := arc.o core.o enc.o isp.o jpeg.o veu_job.o vpu.o
+fh_media-y := arc.o audio.o core.o enc.o isp.o jpeg.o veu_job.o vpu.o
 ccflags-y := -I$(src)/../fh8626v100
 else
 KDIR ?= /lib/modules/$(shell uname -r)/build

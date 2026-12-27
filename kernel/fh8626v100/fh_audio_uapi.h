@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
 /*
- * /dev/fh_audio, the FH8626V100 microphone input
+ * /dev/fh_audio, the FH8626V100 microphone input and the FH8852V201 one and
+ * its speaker
  *
  * Copyright (C) 2026 OpenIPC
  */
@@ -25,6 +26,8 @@ struct fh_audio_config {
 
 #define FH_AUDIO_MAX_GAIN	30
 #define FH_AUDIO_MAX_BOOST	3
+/* On FH8852V201 both gains are levels of the ARC's firmware, 0 to 100 */
+#define FH_AUDIO_MAX_LEVEL	0xffff
 
 /*
  * Waits for a period. The oldest samples go when nobody takes them for
@@ -37,11 +40,27 @@ struct fh_audio_frame {
 	__u32 reserved;
 };
 
+/* It waits for room for the samples, at most half a second */
+#define FH_AUDIO_MAX_PUT	2048
+
+struct fh_audio_samples {
+	__u64 data;
+	__u32 size;		/* bytes, even, FH_AUDIO_MAX_PUT at most */
+	__u32 reserved;
+};
+
 #define FH_AUDIO_CONFIG		_IOW('F', 0x60, struct fh_audio_config)
 #define FH_AUDIO_START		_IO('F', 0x61)
 #define FH_AUDIO_STOP		_IO('F', 0x62)
 #define FH_AUDIO_GAIN		_IOW('F', 0x63, __u32)
 #define FH_AUDIO_BOOST		_IOW('F', 0x64, __u32)
 #define FH_AUDIO_GET		_IOWR('F', 0x65, struct fh_audio_frame)
+
+/* FH8852V201: the output, a file's as the input is; input 0 is the speaker */
+#define FH_AUDIO_OUT_CONFIG	_IOW('F', 0x68, struct fh_audio_config)
+#define FH_AUDIO_OUT_START	_IO('F', 0x69)
+#define FH_AUDIO_OUT_STOP	_IO('F', 0x6a)
+#define FH_AUDIO_OUT_GAIN	_IOW('F', 0x6b, __u32)
+#define FH_AUDIO_PUT		_IOW('F', 0x6c, struct fh_audio_samples)
 
 #endif

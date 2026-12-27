@@ -386,19 +386,25 @@ static int fh_media_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_isp;
 
+	ret = fh_audio_probe(media, pdev);
+	if (ret)
+		goto remove_enc;
+
 	media->misc.minor = MISC_DYNAMIC_MINOR;
 	media->misc.name = "fh_media";
 	media->misc.fops = &fh_media_fops;
 	media->misc.parent = dev;
 	ret = misc_register(&media->misc);
 	if (ret)
-		goto remove_enc;
+		goto remove_audio;
 
 	dev_info(dev, "%zu MiB at %pa\n", media->pool.size / SZ_1M,
 		 &media->pool.base);
 
 	return 0;
 
+remove_audio:
+	fh_audio_remove(media);
 remove_enc:
 	fh_enc_remove(media);
 remove_isp:
@@ -413,6 +419,7 @@ static int fh_media_remove(struct platform_device *pdev)
 	struct fh_media *media = platform_get_drvdata(pdev);
 
 	misc_deregister(&media->misc);
+	fh_audio_remove(media);
 	fh_arc_stop(media->arc);
 	fh_enc_remove(media);
 	fh_isp_remove(media);

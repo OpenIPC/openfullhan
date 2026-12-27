@@ -14,6 +14,7 @@
 #include "fh_media_uapi.h"
 
 struct fh_arc;
+struct fh_audio;
 struct fh_enc;
 struct fh_enc_ctx;
 struct fh_isp;
@@ -35,6 +36,7 @@ struct fh_media {
 	struct fh_vpu *vpu;
 	struct fh_jpeg *jpeg;
 	struct fh_arc *arc;
+	struct fh_audio *audio;
 	struct fh_enc *enc;
 	struct fh_media_pool pool;
 	/* The pool and the buffers of every file */
@@ -100,7 +102,14 @@ int fh_arc_probe(struct fh_media *media, struct platform_device *pdev);
 int fh_arc_start(struct fh_arc *arc);
 void fh_arc_stop(struct fh_arc *arc);
 int fh_arc_call(struct fh_arc *arc, u32 cmd, const u32 *data, u32 size);
+int fh_arc_rpc(struct fh_arc *arc, const u32 *msg, u32 size, u32 *reply,
+	       u32 reply_size, bool killable);
+u32 fh_arc_starts(struct fh_arc *arc);
+void __iomem *fh_arc_mem(struct fh_arc *arc, u32 addr, u32 size);
 void fh_arc_on_ready(struct fh_arc *arc, void (*ready)(void *), void *data);
+
+int fh_audio_probe(struct fh_media *media, struct platform_device *pdev);
+void fh_audio_remove(struct fh_media *media);
 
 int fh_enc_probe(struct fh_media *media, struct platform_device *pdev);
 void fh_enc_remove(struct fh_media *media);

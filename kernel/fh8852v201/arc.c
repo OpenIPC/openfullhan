@@ -12,6 +12,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
+#include <linux/list.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -42,7 +43,9 @@
 #define ARC_REQUEST		0xaa
 #define ARC_REPLY		0x2b
 #define ARC_COMMAND		0x2a
+#define ARC_SERVICE_RPC		0
 #define ARC_SERVICE_VBUS	0x10000000
+#define ARC_RPC_QUEUE(cmd)	((cmd) >> 14 & 0xf)
 
 #define ARC_VBUS_OPEN		1
 #define ARC_VBUS_ENABLE		2
@@ -67,24 +70,36 @@ struct arc_ring {
 	u32 size;
 };
 
+/* A request that is not answered yet */
+struct arc_wait {
+	struct list_head node;
+	struct completion done;
+	u32 sequence;
+	/* Of the reply, or an error */
+	int size;
+	u32 reply[8];
+};
+
 struct fh_arc {
 	struct device *dev;
 	int irq;
 	struct clk *clk;
 	void __iomem *mem;
-	bool running;
 	u32 channel;
 
+	/* Starts and stops; the first of the locks */
 	struct mutex lock;
+	u32 starts;
+
+	/* What is sent */
+	struct mutex send;
+	bool running;
 	struct arc_ring tx, rx;
 	u32 sequence;
 
-	/* The receiver and what it is waiting for */
+	/* The receiver and those who wait for it */
 	spinlock_t rx_lock;
-	struct completion replied;
-	u32 expected;
-	int replied_size;
-	u32 reply[ARC_PACKET_MAX / 4];
+	struct list_head waits;
 
 	void (*ready)(void *data);
 	void *ready_data;
@@ -131,12 +146,17 @@ static void arc_receive_packet(struct fh_arc *arc,
 			       const struct arc_packet *packet,
 			       const u32 *data)
 {
+	struct arc_wait *wait;
+
 	if (packet->type == ARC_REPLY) {
-		if (arc->expected && packet->sequence == arc->expected) {
-			memcpy(arc->reply, data, packet->size);
-			arc->replied_size = packet->size;
-			arc->expected = 0;
-			complete(&arc->replied);
+		list_for_each_entry(wait, &arc->waits, node) {
+			if (packet->sequence != wait->sequence)
+				continue;
+			memcpy(wait->reply, data, sizeof(wait->reply));
+			wait->size = packet->size;
+			list_del_init(&wait->node);
+			complete(&wait->done);
+			break;
 		}
 	} else if (packet->type == ARC_COMMAND &&
 		   packet->service == ARC_SERVICE_VBUS &&
@@ -222,8 +242,10 @@ static int arc_send(struct fh_arc *arc, const struct arc_packet *packet,
 	return 0;
 }
 
-/* The second word of a reply is its result. Called with the lock held. */
-static int arc_request(struct fh_arc *arc, u8 queue, u32 *data, u32 size)
+/* Others may be waiting for an answer at the same time */
+static int arc_request(struct fh_arc *arc, u32 service, u8 queue,
+		       const u32 *data, u32 size, bool killable,
+		       struct arc_wait *wait)
 {
 	unsigned long end = jiffies + msecs_to_jiffies(ARC_REPLY_MS);
 	struct arc_packet packet = {
@@ -231,72 +253,125 @@ static int arc_request(struct fh_arc *arc, u8 queue, u32 *data, u32 size)
 		.size = size,
 		.type = ARC_REQUEST,
 		.queue = queue,
-		.service = ARC_SERVICE_VBUS,
+		.service = service,
 	};
-	unsigned long flags;
-	int ret;
+	int ret = -ENODEV;
+	long left;
 
-	if (!++arc->sequence)
-		arc->sequence = 1;
-	packet.sequence = arc->sequence;
-	packet.sum = arc_sum(&packet, data);
+	memset(wait, 0, sizeof(*wait));
+	init_completion(&wait->done);
+	INIT_LIST_HEAD(&wait->node);
 
-	spin_lock_irqsave(&arc->rx_lock, flags);
-	reinit_completion(&arc->replied);
-	arc->expected = packet.sequence;
-	spin_unlock_irqrestore(&arc->rx_lock, flags);
+	mutex_lock(&arc->send);
+	if (arc->running) {
+		if (!++arc->sequence)
+			arc->sequence = 1;
+		packet.sequence = arc->sequence;
+		packet.sum = arc_sum(&packet, data);
+		wait->sequence = packet.sequence;
+		spin_lock_irq(&arc->rx_lock);
+		list_add_tail(&wait->node, &arc->waits);
+		spin_unlock_irq(&arc->rx_lock);
+		ret = arc_send(arc, &packet, data);
+	}
+	mutex_unlock(&arc->send);
 
-	ret = arc_send(arc, &packet, data);
-	if (ret)
-		goto forget;
-
-	while (!wait_for_completion_timeout(&arc->replied,
-					    msecs_to_jiffies(ARC_POLL_MS))) {
-		arc_receive(arc);
-		if (completion_done(&arc->replied))
+	while (!ret) {
+		if (killable)
+			left = wait_for_completion_killable_timeout(&wait->done,
+						msecs_to_jiffies(ARC_POLL_MS));
+		else
+			left = wait_for_completion_timeout(&wait->done,
+						msecs_to_jiffies(ARC_POLL_MS));
+		if (left > 0)
 			break;
-		if (time_after(jiffies, end)) {
-			ret = -ETIMEDOUT;
-			goto forget;
+		if (left < 0) {
+			ret = left;
+			break;
 		}
+		arc_receive(arc);
+		if (!completion_done(&wait->done) && time_after(jiffies, end))
+			ret = -ETIMEDOUT;
 	}
 
-	if (arc->replied_size < 8)
-		return -EPROTO;
+	spin_lock_irq(&arc->rx_lock);
+	list_del_init(&wait->node);
+	spin_unlock_irq(&arc->rx_lock);
+	if (ret) {
+		if (ret != -ERESTARTSYS)
+			dev_err_ratelimited(arc->dev, "no answer from the ARC: %d\n",
+					    ret);
+		return ret;
+	}
+	if (wait->size < 0)
+		return wait->size;
 
-	return (int)arc->reply[1] < 0 ? -EREMOTEIO : (int)arc->reply[1];
+	return wait->size < 8 ? -EPROTO : 0;
+}
 
-forget:
-	spin_lock_irqsave(&arc->rx_lock, flags);
-	arc->expected = 0;
-	spin_unlock_irqrestore(&arc->rx_lock, flags);
-	dev_err_ratelimited(arc->dev, "no answer from the ARC: %d\n", ret);
+/* The second word of a reply is its result */
+static int arc_vbus(struct fh_arc *arc, u8 queue, const u32 *data, u32 size)
+{
+	struct arc_wait wait;
+	int ret;
 
-	return ret;
+	ret = arc_request(arc, ARC_SERVICE_VBUS, queue, data, size, false,
+			  &wait);
+	if (ret)
+		return ret;
+
+	return (int)wait.reply[1] < 0 ? -EREMOTEIO : (int)wait.reply[1];
 }
 
 int fh_arc_call(struct fh_arc *arc, u32 cmd, const u32 *data, u32 size)
 {
 	u32 msg[ARC_PACKET_MAX / 4];
-	int ret;
 
 	if (WARN_ON(size > sizeof(msg) - 12))
 		return -EINVAL;
 
-	mutex_lock(&arc->lock);
-	ret = -ENODEV;
-	if (arc->running) {
-		msg[0] = arc->channel;
-		msg[1] = ARC_VBUS_CALL;
-		msg[2] = cmd;
-		memcpy(msg + 3, data, size);
-		ret = arc_request(arc, 1, msg, size + 12);
-		if (ret > 0)
-			ret = 0;
-	}
-	mutex_unlock(&arc->lock);
+	msg[0] = arc->channel;
+	msg[1] = ARC_VBUS_CALL;
+	msg[2] = cmd;
+	memcpy(msg + 3, data, size);
 
-	return ret;
+	return min(arc_vbus(arc, 1, msg, size + 12), 0);
+}
+
+/* The first word is the command; the reply has it, a result and what it gives */
+int fh_arc_rpc(struct fh_arc *arc, const u32 *msg, u32 size, u32 *reply,
+	       u32 reply_size, bool killable)
+{
+	struct arc_wait wait;
+	int ret;
+
+	if (WARN_ON(reply_size > sizeof(wait.reply)))
+		return -EINVAL;
+	ret = arc_request(arc, ARC_SERVICE_RPC, ARC_RPC_QUEUE(msg[0]), msg,
+			  size, killable, &wait);
+	if (ret)
+		return ret;
+	if (wait.size < reply_size)
+		return -EPROTO;
+	memcpy(reply, wait.reply, reply_size);
+
+	return 0;
+}
+
+/* Counts the starts: what the ARC had been told before one is gone */
+u32 fh_arc_starts(struct fh_arc *arc)
+{
+	return READ_ONCE(arc->starts);
+}
+
+/* Of the ARC's own memory, by the address it gives */
+void __iomem *fh_arc_mem(struct fh_arc *arc, u32 addr, u32 size)
+{
+	if (addr < ARC_MEM_BASE || size > ARC_MEM_SIZE ||
+	    addr - ARC_MEM_BASE > ARC_MEM_SIZE - size)
+		return NULL;
+
+	return arc->mem + (addr - ARC_MEM_BASE);
 }
 
 /* Called from the interrupt when the job's block table is ready */
@@ -388,16 +463,35 @@ static int arc_open_encoder(struct fh_arc *arc)
 	int ret;
 
 	memcpy(open + 2, "v_venc", 6);
-	ret = arc_request(arc, 0, open, sizeof(open));
+	ret = arc_vbus(arc, 0, open, sizeof(open));
 	if (ret < 0)
 		return ret;
 	arc->channel = ret;
 
 	enable[0] = arc->channel;
 	enable[1] = ARC_VBUS_ENABLE;
-	ret = arc_request(arc, 0, enable, sizeof(enable));
+	ret = arc_vbus(arc, 0, enable, sizeof(enable));
 
 	return min(ret, 0);
+}
+
+static void arc_set_running(struct fh_arc *arc, bool running)
+{
+	struct arc_wait *wait, *next;
+
+	mutex_lock(&arc->send);
+	arc->running = running;
+	mutex_unlock(&arc->send);
+	if (running)
+		return;
+
+	spin_lock_irq(&arc->rx_lock);
+	list_for_each_entry_safe(wait, next, &arc->waits, node) {
+		wait->size = -EPIPE;
+		list_del_init(&wait->node);
+		complete(&wait->done);
+	}
+	spin_unlock_irq(&arc->rx_lock);
 }
 
 /* Started by its first user: the file system may not be there before */
@@ -423,14 +517,16 @@ int fh_arc_start(struct fh_arc *arc)
 	ret = request_irq(arc->irq, arc_irq, 0, "fh_arc", arc);
 	if (ret)
 		goto halt;
+	arc_set_running(arc, true);
 	ret = arc_open_encoder(arc);
 	if (ret)
 		goto free;
 
-	arc->running = true;
+	WRITE_ONCE(arc->starts, arc->starts + 1);
 	goto unlock;
 
 free:
+	arc_set_running(arc, false);
 	free_irq(arc->irq, arc);
 halt:
 	fh_pmu_arxc_reset(ARC_MEM_BASE);
@@ -447,10 +543,10 @@ void fh_arc_stop(struct fh_arc *arc)
 {
 	mutex_lock(&arc->lock);
 	if (arc->running) {
+		arc_set_running(arc, false);
 		free_irq(arc->irq, arc);
 		fh_pmu_arxc_reset(ARC_MEM_BASE);
 		clk_disable_unprepare(arc->clk);
-		arc->running = false;
 	}
 	mutex_unlock(&arc->lock);
 }
@@ -467,7 +563,8 @@ int fh_arc_probe(struct fh_media *media, struct platform_device *pdev)
 	arc->dev = dev;
 	mutex_init(&arc->lock);
 	spin_lock_init(&arc->rx_lock);
-	init_completion(&arc->replied);
+	mutex_init(&arc->send);
+	INIT_LIST_HEAD(&arc->waits);
 
 	arc->irq = platform_get_irq_byname(pdev, "arc");
 	if (arc->irq < 0)
