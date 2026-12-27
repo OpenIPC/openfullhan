@@ -28,6 +28,7 @@ struct picture {
 	uint32_t chroma;
 	unsigned int width;
 	unsigned int height;
+	unsigned int stride;
 	uint64_t time_us;
 };
 
@@ -38,6 +39,7 @@ void vpss_exit(void);
 int vpss_bind(unsigned int chn, unsigned int venc);
 void vpss_unbind(unsigned int venc);
 void vpss_unbind_all(unsigned int chn);
+unsigned int vpss_stride(uint32_t luma);
 
 void venc_exit(void);
 int venc_encode(unsigned int chn, const struct picture *pic);
@@ -54,6 +56,24 @@ unsigned int h264_level(const struct h264_seq *seq);
 size_t h264_sps(const struct h264_seq *seq, uint8_t *out, size_t size);
 size_t h264_pps(uint8_t *out, size_t size);
 void h264_slice(struct fh_enc_frame *frame);
+
+/* JPEG. A lower QP is a better picture, as in H.264. */
+#define JPEG_MAX_QP	98
+
+struct jpeg_rc {
+	unsigned int bitrate;	/* 0 keeps the QP */
+	double fps;
+	int min_qp, max_qp;
+	int qp;
+	double cost;		/* bits at QP 0 */
+	double debt;		/* bits over the target */
+};
+
+void jpeg_quant(int qp, uint8_t quant[128]);
+void jpeg_set_size(uint8_t *p, size_t len, unsigned int width,
+		   unsigned int height);
+int jpeg_rc_qp(struct jpeg_rc *rc);
+void jpeg_rc_update(struct jpeg_rc *rc, int qp, unsigned int bits);
 
 /* Rate control. Bits a second; a bitrate of 0 is a fixed QP. */
 struct rc_config {

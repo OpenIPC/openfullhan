@@ -50,6 +50,30 @@ struct fh_enc_frame {
 };
 
 /*
+ * JPEG files. The engine codes whole blocks of 16x16 and writes that size
+ * into SOF0: the caller puts the picture's own there. The quantisers are in
+ * zigzag order, luma first.
+ */
+#define FH_JPEG_MAX_SIZE	4096
+
+struct fh_jpeg_config {
+	__u32 stream_size;
+	__u32 stream_addr;	/* out: for mmap() */
+};
+
+struct fh_jpeg_frame {
+	__u32 luma;		/* 64 byte aligned */
+	__u32 chroma;		/* CbCr interleaved */
+	__u32 stride;		/* a multiple of 16 */
+	__u32 width;
+	__u32 height;
+	__u32 rotate;		/* quarter turns clockwise */
+	__u8 quant[128];
+	__u32 bytes;		/* out */
+	__u32 busy_us;		/* out */
+};
+
+/*
  * The sensor's receiver. The rate range is the D-PHY's code for the lanes'
  * bit rate; the clock is the sensor's input clock, 0 to stop it.
  */
@@ -121,6 +145,8 @@ struct fh_vpu_frame {
 #define FH_MEDIA_ALLOC		_IOWR('F', 0x00, struct fh_media_buf)
 #define FH_ENC_CONFIG		_IOWR('F', 0x10, struct fh_enc_config)
 #define FH_ENC_PICTURE		_IOWR('F', 0x11, struct fh_enc_frame)
+#define FH_JPEG_CONFIG		_IOWR('F', 0x18, struct fh_jpeg_config)
+#define FH_JPEG_PICTURE		_IOWR('F', 0x19, struct fh_jpeg_frame)
 #define FH_CSI_CLOCK		_IOW('F', 0x20, __u32)
 #define FH_CSI_START		_IOW('F', 0x21, struct fh_csi_config)
 #define FH_CSI_STOP		_IO('F', 0x22)

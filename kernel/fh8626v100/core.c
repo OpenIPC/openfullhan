@@ -127,6 +127,8 @@ static long fh_media_ioctl(struct file *filp, unsigned int cmd,
 	if (ret == -ENOTTY) {
 		mutex_lock(&file->lock);
 		ret = fh_enc_ioctl(file, cmd, arg);
+		if (ret == -ENOTTY)
+			ret = fh_jpeg_ioctl(file, cmd, arg);
 		mutex_unlock(&file->lock);
 	}
 
@@ -212,6 +214,7 @@ static int fh_media_release(struct inode *inode, struct file *filp)
 	fh_isp_release(file);
 	fh_vpu_release(file);
 	fh_enc_release(file);
+	fh_jpeg_release(file);
 
 	mutex_lock(&media->lock);
 	list_for_each_entry_safe(mem, next, &media->bufs, node) {
@@ -261,9 +264,13 @@ static int fh_media_probe(struct platform_device *pdev)
 	if (ret)
 		goto release_mem;
 
-	ret = fh_vpu_probe(media);
+	ret = fh_jpeg_probe(media, pdev);
 	if (ret)
 		goto remove_enc;
+
+	ret = fh_vpu_probe(media);
+	if (ret)
+		goto remove_jpeg;
 
 	ret = fh_isp_probe(media, pdev);
 	if (ret)
@@ -283,6 +290,8 @@ remove_isp:
 	fh_isp_remove(media);
 remove_vpu:
 	fh_vpu_remove(media);
+remove_jpeg:
+	fh_jpeg_remove(media);
 remove_enc:
 	fh_enc_remove(media);
 release_mem:
@@ -297,6 +306,7 @@ static void fh_media_remove(struct platform_device *pdev)
 	misc_deregister(&media->misc);
 	fh_isp_remove(media);
 	fh_vpu_remove(media);
+	fh_jpeg_remove(media);
 	fh_enc_remove(media);
 	of_reserved_mem_device_release(&pdev->dev);
 }

@@ -39,8 +39,10 @@ struct venc_chn {
 	int fd;
 	struct fh_enc_config enc;
 	uint8_t *map;
+	size_t map_size;
 	struct h264_seq seq;
 	struct rc rc;
+	struct jpeg_rc jpeg;
 	bool want_idr;
 	unsigned int gop_pos;
 	uint16_t idr_id;
@@ -73,6 +75,11 @@ static bool is_h264(FH_VENC_TYPE type)
 	return type == FH_NORMAL_H264 || type == FH_SMART_H264;
 }
 
+static bool is_jpeg(FH_VENC_TYPE type)
+{
+	return type == FH_JPEG || type == FH_MJPEG;
+}
+
 /* Both kinds begin alike: the profile, the interval, the size */
 static const FH_VENC_H264_ATTR *h264_attr(const struct venc_chn *chn)
 {
@@ -97,7 +104,7 @@ static void venc_flush(struct venc_chn *chn)
 static void venc_close(struct venc_chn *chn)
 {
 	if (chn->map)
-		munmap(chn->map, chn->enc.stream_size);
+		munmap(chn->map, chn->map_size);
 	chn->map = NULL;
 	if (chn->fd >= 0)
 		close(chn->fd);
@@ -173,6 +180,66 @@ static int venc_set_rc(struct venc_chn *chn, const FH_VENC_RC_ATTR *attr)
 	return RETURN_OK;
 }
 
+static int jpeg_qp(FH_UINT32 qp)
+{
+	return qp > JPEG_MAX_QP ? JPEG_MAX_QP : (int)qp;
+}
+
+static int venc_set_jpeg(struct venc_chn *chn, const FH_VENC_RC_ATTR *attr)
+{
+	const FH_MJPEG_VBR_ATTR *vbr = &attr->mjpeg_vbr;
+	struct jpeg_rc rc = { .fps = 25, .max_qp = JPEG_MAX_QP };
+
+	/* A single picture has a QP, and no rate */
+	if (chn->cfg.chn_attr.enc_type == FH_JPEG) {
+		rc.qp = jpeg_qp(chn->cfg.chn_attr.jpeg_attr.qp);
+		chn->jpeg = rc;
+		return RETURN_OK;
+	}
+
+	switch (attr->rc_type) {
+	case FH_RC_MJPEG_FIXQP:
+		rc.qp = jpeg_qp(attr->mjpeg_fixqp.qp);
+		break;
+	case FH_RC_MJPEG_CBR:
+		rc.qp = jpeg_qp(attr->mjpeg_cbr.initqp);
+		rc.bitrate = attr->mjpeg_cbr.bitrate;
+		rc.fps = venc_rate(&attr->mjpeg_cbr.FrameRate);
+		break;
+	case FH_RC_MJPEG_VBR:
+		rc.qp = jpeg_qp(vbr->initqp);
+		rc.bitrate = vbr->bitrate;
+		rc.min_qp = jpeg_qp(vbr->minqp);
+		rc.max_qp = jpeg_qp(vbr->maxqp);
+		rc.fps = venc_rate(&vbr->FrameRate);
+		break;
+	default:
+		return NOT_SUPPORT;
+	}
+	if ((attr->rc_type != FH_RC_MJPEG_FIXQP && !rc.bitrate) ||
+	    rc.min_qp > rc.max_qp)
+		return PARAM_ERR;
+
+	chn->jpeg = rc;
+	chn->cfg.rc_attr = *attr;
+
+	return RETURN_OK;
+}
+
+static int venc_map(struct venc_chn *chn, size_t size, uint32_t addr)
+{
+	void *map = mmap(NULL, size, PROT_READ, MAP_SHARED, chn->fd, addr);
+
+	if (map == MAP_FAILED) {
+		venc_close(chn);
+		return -ENOMEM;
+	}
+	chn->map = map;
+	chn->map_size = size;
+
+	return 0;
+}
+
 /* The engine for the size the pictures come in */
 static int venc_open(struct venc_chn *chn, const struct picture *pic)
 {
@@ -193,13 +260,8 @@ static int venc_open(struct venc_chn *chn, const struct picture *pic)
 		venc_close(chn);
 		return -ENOMEM;
 	}
-	chn->map = mmap(NULL, chn->enc.stream_size, PROT_READ, MAP_SHARED,
-			chn->fd, chn->enc.stream_addr);
-	if (chn->map == MAP_FAILED) {
-		chn->map = NULL;
-		venc_close(chn);
+	if (venc_map(chn, chn->enc.stream_size, chn->enc.stream_addr))
 		return -ENOMEM;
-	}
 
 	chn->seq.width = pic->width;
 	chn->seq.height = pic->height;
@@ -208,6 +270,40 @@ static int venc_open(struct venc_chn *chn, const struct picture *pic)
 	chn->want_idr = true;
 
 	return 0;
+}
+
+static int jpeg_open(struct venc_chn *chn, const struct picture *pic)
+{
+	/* 8 bits a pixel; what does not fit is coded again, coarser */
+	struct fh_jpeg_config cfg = {
+		.stream_size = pic->width * pic->height + 65536,
+	};
+
+	if (chn->fd >= 0 && chn->map_size >= cfg.stream_size)
+		return 0;
+
+	venc_close(chn);
+	chn->fd = media_open();
+	if (chn->fd < 0)
+		return -errno;
+	if (media_ioctl(chn->fd, FH_JPEG_CONFIG, &cfg)) {
+		venc_close(chn);
+		return -ENOMEM;
+	}
+
+	return venc_map(chn, cfg.stream_size, cfg.stream_addr);
+}
+
+static void venc_push(struct venc_chn *chn, struct packet *pkt)
+{
+	pthread_mutex_lock(&venc.lock);
+	pkt->serial = venc.serial++;
+	*chn->tail = pkt;
+	chn->tail = &pkt->next;
+	chn->packets++;
+	chn->queued += pkt->size;
+	pthread_cond_broadcast(&venc.cond);
+	pthread_mutex_unlock(&venc.lock);
 }
 
 static void add_nalu(FH_H264_STREAM *s, FH_ENC_NALU_TYPE type, uint8_t *start,
@@ -253,15 +349,62 @@ static void venc_queue(struct venc_chn *chn, const struct fh_enc_frame *frame,
 	memcpy(p, chn->map + FH_ENC_NAL_OFFSET, frame->bytes);
 	add_nalu(s, frame->idr ? NALU_IDR : NALU_P_SLICE, p, frame->bytes);
 	pkt->size = s->length;
+	venc_push(chn, pkt);
+}
 
-	pthread_mutex_lock(&venc.lock);
-	pkt->serial = venc.serial++;
-	*chn->tail = pkt;
-	chn->tail = &pkt->next;
-	chn->packets++;
-	chn->queued += pkt->size;
-	pthread_cond_broadcast(&venc.cond);
-	pthread_mutex_unlock(&venc.lock);
+static int venc_jpeg(struct venc_chn *chn, const struct picture *pic)
+{
+	bool single = chn->cfg.chn_attr.enc_type == FH_JPEG;
+	struct fh_jpeg_frame frame = {
+		.luma = pic->luma, .chroma = pic->chroma,
+		.stride = pic->stride, .width = pic->width,
+		.height = pic->height,
+		.rotate = single ? chn->cfg.chn_attr.jpeg_attr.rotate :
+				   chn->cfg.chn_attr.mjpeg_attr.rotate,
+	};
+	FH_JPEG_STREAM *s;
+	struct packet *pkt;
+	int ret, qp;
+
+	/* The lines that pad the picture would come first */
+	if (frame.rotate > 3 ||
+	    ((frame.rotate == 1 || frame.rotate == 2) && frame.height % 16))
+		return NOT_SUPPORT;
+	if (jpeg_open(chn, pic))
+		return MEM_NULL;
+
+	qp = jpeg_rc_qp(&chn->jpeg);
+	for (;;) {
+		jpeg_quant(qp, frame.quant);
+		ret = media_ioctl(chn->fd, FH_JPEG_PICTURE, &frame);
+		if (ret != -ENOSPC || qp > 4 * JPEG_MAX_QP)
+			break;
+		qp = 2 * qp + 1;
+	}
+	if (ret)
+		return SDK_ERR;
+	jpeg_rc_update(&chn->jpeg, qp, frame.bytes * 8);
+
+	pkt = malloc(sizeof(*pkt) + frame.bytes);
+	if (!pkt)
+		return MEM_NULL;
+	memset(pkt, 0, sizeof(*pkt));
+	memcpy(pkt->data, chn->map, frame.bytes);
+	if (frame.rotate & 1)
+		jpeg_set_size(pkt->data, frame.bytes, pic->height, pic->width);
+	else
+		jpeg_set_size(pkt->data, frame.bytes, pic->width, pic->height);
+	pkt->size = frame.bytes;
+	pkt->stream.stmtype = single ? FH_STREAM_JPEG : FH_STREAM_MJPEG;
+	s = &pkt->stream.jpeg_stream;
+	s->chan = chn - venc.chn;
+	s->start = pkt->data;
+	s->length = frame.bytes;
+	s->time_stamp = pic->time_us;
+	s->qp = qp;
+	venc_push(chn, pkt);
+
+	return RETURN_OK;
 }
 
 int venc_encode(unsigned int index, const struct picture *pic)
@@ -273,7 +416,7 @@ int venc_encode(unsigned int index, const struct picture *pic)
 
 	pthread_mutex_lock(&chn->lock);
 	ret = NOT_READY;
-	if (!chn->started || !is_h264(chn->cfg.chn_attr.enc_type))
+	if (!chn->started)
 		goto unlock;
 
 	/* A gap is made whole by the next IDR picture */
@@ -281,6 +424,16 @@ int venc_encode(unsigned int index, const struct picture *pic)
 	full = chn->packets >= MAX_PACKETS || chn->queued >= MAX_QUEUED;
 	pthread_mutex_unlock(&venc.lock);
 	if (full)
+		goto unlock;
+
+	if (is_jpeg(chn->cfg.chn_attr.enc_type)) {
+		ret = venc_jpeg(chn, pic);
+		goto unlock;
+	}
+
+	/* The engine has no stride */
+	ret = NOT_SUPPORT;
+	if (pic->stride != (pic->width + 31) / 32 * 32)
 		goto unlock;
 
 	ret = MEM_NULL;
@@ -397,13 +550,23 @@ EXPORT FH_SINT32 FH_VENC_SetChnAttr(FH_UINT32 chan,
 	chn = &venc.chn[chan];
 	if (!chn->created)
 		return NOT_INIT;
-	if (!is_h264(cfg->chn_attr.enc_type) ||
+	if (!(is_h264(cfg->chn_attr.enc_type) ||
+	      is_jpeg(cfg->chn_attr.enc_type)) ||
 	    !(chn->cap.support_type & cfg->chn_attr.enc_type))
 		return NOT_SUPPORT;
 
 	pthread_mutex_lock(&chn->lock);
+	if (is_jpeg(chn->cfg.chn_attr.enc_type) !=
+	    is_jpeg(cfg->chn_attr.enc_type))
+		venc_close(chn);
 	chn->cfg.chn_attr = cfg->chn_attr;
-	ret = venc_set_rc(chn, &cfg->rc_attr);
+	if (is_jpeg(cfg->chn_attr.enc_type))
+		ret = venc_set_jpeg(chn, &cfg->rc_attr);
+	else
+		ret = venc_set_rc(chn, &cfg->rc_attr);
+	/* Single pictures are submitted without a start */
+	if (!ret && cfg->chn_attr.enc_type == FH_JPEG)
+		chn->started = true;
 	chn->configured = !ret;
 	pthread_mutex_unlock(&chn->lock);
 
@@ -438,7 +601,10 @@ EXPORT FH_SINT32 FH_VENC_SetRCAttr(FH_UINT32 chan, const FH_VENC_RC_ATTR *attr)
 		return NOT_INIT;
 
 	pthread_mutex_lock(&chn->lock);
-	ret = venc_set_rc(chn, attr);
+	if (is_jpeg(chn->cfg.chn_attr.enc_type))
+		ret = venc_set_jpeg(chn, attr);
+	else
+		ret = venc_set_rc(chn, attr);
 	pthread_mutex_unlock(&chn->lock);
 
 	return ret;
@@ -527,6 +693,9 @@ EXPORT FH_SINT32 FH_VENC_Submit_ENC_Ex(FH_UINT32 chan, const FH_ENC_FRAME *frame
 	pic.chroma = (uintptr_t)frame->chroma_addr;
 	pic.width = frame->size.u32Width;
 	pic.height = frame->size.u32Height;
+	pic.stride = vpss_stride(pic.luma);
+	if (!pic.stride)
+		pic.stride = (pic.width + 31) / 32 * 32;
 	pic.time_us = frame->time_stamp;
 
 	return venc_encode(chan, &pic);

@@ -108,6 +108,7 @@ static void *vpss_thread(void *arg)
 			bound = 0;
 		pic.width = chn->size.u32Width;
 		pic.height = chn->size.u32Height;
+		pic.stride = chn->stride;
 		pthread_mutex_unlock(&vpss.lock);
 		if (ret)
 			continue;
@@ -155,6 +156,20 @@ static void vpss_close(struct vpss_chn *chn)
 	chn->wanted = false;
 	media_ioctl(vpss.fd, FH_VPU_CHANNEL, &cfg);
 	chn->open = false;
+}
+
+/* Of a picture a caller has from FH_VPSS_GetChnFrame, or 0 */
+unsigned int vpss_stride(uint32_t luma)
+{
+	unsigned int i, stride = 0;
+
+	pthread_mutex_lock(&vpss.lock);
+	for (i = 0; i < NUM_VPSS; i++)
+		if (vpss.chn[i].given && vpss.chn[i].held.luma == luma)
+			stride = vpss.chn[i].stride;
+	pthread_mutex_unlock(&vpss.lock);
+
+	return stride;
 }
 
 void vpss_exit(void)

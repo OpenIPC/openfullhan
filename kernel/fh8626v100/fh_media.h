@@ -14,6 +14,7 @@
 struct fh_enc;
 struct fh_enc_ctx;
 struct fh_isp;
+struct fh_jpeg;
 struct fh_vpu;
 
 struct fh_media {
@@ -22,6 +23,7 @@ struct fh_media {
 	struct fh_enc *enc;
 	struct fh_isp *isp;
 	struct fh_vpu *vpu;
+	struct fh_jpeg *jpeg;
 	/* The buffers of every file */
 	struct mutex lock;
 	struct list_head bufs;
@@ -41,6 +43,7 @@ struct fh_media_file {
 	struct fh_media *media;
 	struct mutex lock;
 	struct fh_enc_ctx *enc;
+	struct fh_media_mem *jpeg;
 };
 
 struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size);
@@ -53,6 +56,12 @@ void fh_enc_remove(struct fh_media *media);
 long fh_enc_ioctl(struct fh_media_file *file, unsigned int cmd,
 		  void __user *arg);
 void fh_enc_release(struct fh_media_file *file);
+
+int fh_jpeg_probe(struct fh_media *media, struct platform_device *pdev);
+void fh_jpeg_remove(struct fh_media *media);
+long fh_jpeg_ioctl(struct fh_media_file *file, unsigned int cmd,
+		   void __user *arg);
+void fh_jpeg_release(struct fh_media_file *file);
 
 int fh_isp_probe(struct fh_media *media, struct platform_device *pdev);
 void fh_isp_remove(struct fh_media *media);
