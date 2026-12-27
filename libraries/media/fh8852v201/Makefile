@@ -9,7 +9,7 @@ ALL_CFLAGS := $(CFLAGS) -std=gnu99 -Wall -Wextra -fPIC -fvisibility=hidden \
 
 LIBS := libdsp.so libvmm.so libisp.so libispcore.so libmipi.so \
 	libadvapi_isp.so libadvapi_md.so libadvapi_osd.so \
-	libadvapi.so libhd_rpc.so
+	libacw_mpi.so libadvapi.so libhd_rpc.so
 libdsp-objs := dsp/vpss.o dsp/venc.o dsp/sets.o \
 	common/dsp/sys.o common/dsp/h264.o common/dsp/jpeg.o \
 	common/dsp/rc.o common/dsp/bgm.o
@@ -24,6 +24,7 @@ libadvapi_md-objs := advapi/md.o
 libadvapi_md-libs := libdsp.so
 libadvapi_osd-objs := advapi/osd.o
 libadvapi_osd-libs := libdsp.so
+libacw_mpi-objs := acw/acw.o
 libadvapi-objs := stub/stub.o
 libhd_rpc-objs := stub/stub.o
 
