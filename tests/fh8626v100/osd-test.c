@@ -197,7 +197,8 @@ static void show(const char *path)
 
 int main(int argc, char **argv)
 {
-	FH_VPU_SIZE vi = { { 1280, 720 } };
+	int full_hd = argc > 1 && strstr(argv[1], "gc2053");
+	FH_VPU_SIZE vi = { { full_hd ? 1920 : 1280, full_hd ? 1080 : 720 } };
 	double start, at, seconds, redraw = 0, report = 3, slowest = 0;
 	unsigned int addr, size, bar = 0, seen = 0, pics[2] = { 0 };
 	int c, fd, bgm, phase = 0;
@@ -221,11 +222,11 @@ int main(int argc, char **argv)
 	stream_open(0);
 	stream_open(1);
 	bgm = background_open();
-	CHECK(API_ISP_MemInit(1280, 720));
+	CHECK(API_ISP_MemInit(full_hd ? 1920 : 1280, full_hd ? 1080 : 720));
 	CHECK(API_ISP_GetBinAddr(&addr, &size));
 	sensor_open(argv[1]);
 	CHECK(API_ISP_SensorInit());
-	CHECK(API_ISP_SetSensorFmt(FORMAT_720P25));
+	CHECK(API_ISP_SetSensorFmt(full_hd ? FORMAT_1080P25 : FORMAT_720P25));
 	CHECK(FHAdv_Osd_Init(1280, 720));
 	draw(0);
 	logo(1, 16, 16);
