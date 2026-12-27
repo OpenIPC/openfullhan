@@ -26,7 +26,13 @@
 #define FH_CSI_WRAP_BASE	0xf1000000
 #define FH_CSI_BASE		0xf1100000
 #define FH_DPHY_BASE		0xf1700000
+#define FH_VEU_BASE		0xe7000000
+#define FH_VEU_LAMBDA_BASE	0xe7046000
+#define FH_VEU_SRAM_BASE	0x10000000
+#define FH_VEU_CTU_BASE		0xe7047000
 #define ISPP_IRQ		FH_SPI(7)
+#define FH_VEU_IRQ			FH_SPI(9)
+#define FH_ARC_IRQ			FH_SPI(32)
 
 static int fh_media_pool_init(struct fh_media *media)
 {
@@ -91,10 +97,10 @@ void fh_media_clocks_off(struct clk **clks, unsigned int count)
 	}
 }
 
-/* The memory is the file's: it is put when the file is closed */
-struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size)
+static struct fh_media_mem *fh_media_pool_alloc(struct fh_media *media,
+						struct fh_media_file *owner,
+						size_t size)
 {
-	struct fh_media *media = file->media;
 	struct fh_media_mem *mem;
 	unsigned long first, pages;
 
@@ -107,7 +113,7 @@ struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size)
 
 	kref_init(&mem->ref);
 	mem->media = media;
-	mem->owner = file;
+	mem->owner = owner;
 	mem->size = PAGE_ALIGN(size);
 
 	mutex_lock(&media->lock);
@@ -125,6 +131,26 @@ struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size)
 	mem->dma = media->pool.base + (first << PAGE_SHIFT);
 	list_add_tail(&mem->node, &media->bufs);
 	mutex_unlock(&media->lock);
+
+	return mem;
+}
+
+/* The memory is the file's: it is put when the file is closed */
+struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size)
+{
+	return fh_media_pool_alloc(file->media, file, size);
+}
+
+/* The memory is the driver's, out of reach of mmap() and the blocks' users */
+struct fh_media_mem *fh_media_alloc_driver(struct fh_media *media, size_t size)
+{
+	struct fh_media_mem *mem = fh_media_pool_alloc(media, NULL, size);
+
+	if (!IS_ERR(mem)) {
+		mutex_lock(&media->lock);
+		list_del_init(&mem->node);
+		mutex_unlock(&media->lock);
+	}
 
 	return mem;
 }
@@ -211,6 +237,8 @@ static long fh_media_ioctl(struct file *filp, unsigned int cmd,
 	if (ret == -ENOTTY) {
 		mutex_lock(&file->lock);
 		ret = fh_jpeg_ioctl(file, cmd, arg);
+		if (ret == -ENOTTY)
+			ret = fh_enc_ioctl(file, cmd, arg);
 		mutex_unlock(&file->lock);
 	}
 
@@ -296,6 +324,7 @@ static int fh_media_release(struct inode *inode, struct file *filp)
 	fh_isp_release(file);
 	fh_vpu_release(file);
 	fh_jpeg_release(file);
+	fh_enc_release(file);
 
 	mutex_lock(&media->lock);
 	list_for_each_entry_safe(mem, next, &media->bufs, node) {
@@ -349,19 +378,29 @@ static int fh_media_probe(struct platform_device *pdev)
 	if (ret)
 		goto remove_jpeg;
 
+	ret = fh_arc_probe(media, pdev);
+	if (ret)
+		goto remove_isp;
+
+	ret = fh_enc_probe(media, pdev);
+	if (ret)
+		goto remove_isp;
+
 	media->misc.minor = MISC_DYNAMIC_MINOR;
 	media->misc.name = "fh_media";
 	media->misc.fops = &fh_media_fops;
 	media->misc.parent = dev;
 	ret = misc_register(&media->misc);
 	if (ret)
-		goto remove_isp;
+		goto remove_enc;
 
 	dev_info(dev, "%zu MiB at %pa\n", media->pool.size / SZ_1M,
 		 &media->pool.base);
 
 	return 0;
 
+remove_enc:
+	fh_enc_remove(media);
 remove_isp:
 	fh_isp_remove(media);
 remove_jpeg:
@@ -374,6 +413,8 @@ static int fh_media_remove(struct platform_device *pdev)
 	struct fh_media *media = platform_get_drvdata(pdev);
 
 	misc_deregister(&media->misc);
+	fh_arc_stop(media->arc);
+	fh_enc_remove(media);
 	fh_isp_remove(media);
 	fh_jpeg_remove(media);
 
@@ -398,6 +439,12 @@ static const struct resource fh_media_resources[] = {
 	DEFINE_RES_IRQ_NAMED(ISPP_IRQ, "isp"),
 	DEFINE_RES_MEM_NAMED(FH_JPEG_BASE, 0x600, "jpeg"),
 	DEFINE_RES_IRQ_NAMED(JPEG_IRQ, "jpeg"),
+	DEFINE_RES_MEM_NAMED(FH_VEU_BASE, 0x100, "veu"),
+	DEFINE_RES_MEM_NAMED(FH_VEU_LAMBDA_BASE, 0x100, "veu-lambda"),
+	DEFINE_RES_MEM_NAMED(FH_VEU_CTU_BASE, 0x1000, "veu-ctu"),
+	DEFINE_RES_MEM_NAMED(FH_VEU_SRAM_BASE, 0x4000, "veu-tables"),
+	DEFINE_RES_IRQ_NAMED(FH_VEU_IRQ, "veu"),
+	DEFINE_RES_IRQ_NAMED(FH_ARC_IRQ, "arc"),
 };
 
 static struct platform_device *fh_media_pdev;

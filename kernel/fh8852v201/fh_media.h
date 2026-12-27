@@ -13,6 +13,9 @@
 
 #include "fh_media_uapi.h"
 
+struct fh_arc;
+struct fh_enc;
+struct fh_enc_ctx;
 struct fh_isp;
 struct fh_jpeg;
 struct fh_vpu;
@@ -31,6 +34,8 @@ struct fh_media {
 	struct fh_isp *isp;
 	struct fh_vpu *vpu;
 	struct fh_jpeg *jpeg;
+	struct fh_arc *arc;
+	struct fh_enc *enc;
 	struct fh_media_pool pool;
 	/* The pool and the buffers of every file */
 	struct mutex lock;
@@ -51,9 +56,12 @@ struct fh_media_file {
 	struct fh_media *media;
 	struct mutex lock;
 	struct fh_media_mem *jpeg;
+	struct fh_enc_ctx *enc;
 };
 
 struct fh_media_mem *fh_media_alloc(struct fh_media_file *file, size_t size);
+struct fh_media_mem *fh_media_alloc_driver(struct fh_media *media,
+					   size_t size);
 struct fh_media_mem *fh_media_get(struct fh_media *media, u32 addr,
 				  size_t size);
 void fh_media_put(struct fh_media_mem *mem);
@@ -86,5 +94,17 @@ int fh_vpu_prepare(struct fh_vpu *vpu);
 int fh_vpu_resume(struct fh_vpu *vpu);
 void fh_vpu_suspend(struct fh_vpu *vpu);
 void fh_vpu_picture_end(struct fh_vpu *vpu);
+
+int fh_arc_probe(struct fh_media *media, struct platform_device *pdev);
+int fh_arc_start(struct fh_arc *arc);
+void fh_arc_stop(struct fh_arc *arc);
+int fh_arc_call(struct fh_arc *arc, u32 cmd, const u32 *data, u32 size);
+void fh_arc_on_ready(struct fh_arc *arc, void (*ready)(void *), void *data);
+
+int fh_enc_probe(struct fh_media *media, struct platform_device *pdev);
+void fh_enc_remove(struct fh_media *media);
+long fh_enc_ioctl(struct fh_media_file *file, unsigned int cmd,
+		  void __user *arg);
+void fh_enc_release(struct fh_media_file *file);
 
 #endif

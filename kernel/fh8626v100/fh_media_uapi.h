@@ -50,6 +50,42 @@ struct fh_enc_frame {
 };
 
 /*
+ * The FH8852V201's encoder, one coded sequence per file. The size is rounded
+ * up to 16x16; the parameter sets crop it. The 8x8 transform goes with
+ * H.264's default scaling matrices and H.265 with its default lists.
+ */
+#define FH_VEU_H265		(1 << 0)
+#define FH_VEU_CABAC		(1 << 1)	/* H.264 */
+#define FH_VEU_8X8		(1 << 2)	/* H.264, with CABAC */
+
+struct fh_veu_config {
+	__u32 width;
+	__u32 height;
+	__u32 flags;
+	__u32 stream_size;
+	__u32 stream_addr;	/* out: for mmap() */
+};
+
+/*
+ * One picture, a single slice, with the engine's own slice header: frame_num
+ * and pic_order_cnt_lsb of 16 bits, one reference, no parameter set but the
+ * first. An IDR picture brings the parameter sets, start codes included. The
+ * stream buffer holds them, then zeros, then the slice.
+ */
+struct fh_veu_frame {
+	__u32 luma;		/* 1 KiB aligned */
+	__u32 chroma;		/* CbCr interleaved */
+	__u32 stride;		/* a multiple of 16 */
+	__u8 idr;
+	__u8 qp;
+	__u16 header_len;
+	__u8 header[128];
+	__u32 offset;		/* out: of the slice's start code */
+	__u32 bytes;		/* out: from there on */
+	__u32 busy_us;		/* out */
+};
+
+/*
  * JPEG files. The engine codes whole blocks of 16x16 and writes that size
  * into SOF0: the caller puts the picture's own there. The quantisers are in
  * zigzag order, luma first.
@@ -192,6 +228,8 @@ struct fh_bgm_result {
 #define FH_MEDIA_ALLOC		_IOWR('F', 0x00, struct fh_media_buf)
 #define FH_ENC_CONFIG		_IOWR('F', 0x10, struct fh_enc_config)
 #define FH_ENC_PICTURE		_IOWR('F', 0x11, struct fh_enc_frame)
+#define FH_VEU_CONFIG		_IOWR('F', 0x12, struct fh_veu_config)
+#define FH_VEU_PICTURE		_IOWR('F', 0x13, struct fh_veu_frame)
 #define FH_JPEG_CONFIG		_IOWR('F', 0x18, struct fh_jpeg_config)
 #define FH_JPEG_PICTURE		_IOWR('F', 0x19, struct fh_jpeg_frame)
 #define FH_CSI_CLOCK		_IOW('F', 0x20, __u32)
