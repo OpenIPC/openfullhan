@@ -25,9 +25,10 @@
 #define LINES		1350		/* of two units of the registers */
 #define MAX_LINES	0x7fff
 #define MARGIN		4
+#define AE_MARGIN	5
 #define MIN_LINES	2
 #define MIN_GAIN	0x40
-#define MAX_GAIN	0x2000
+#define MAX_GAIN	0x3ff7
 #define BLACK		64		/* 10 bits */
 
 static const FH_UINT16 regs[][2] = {
@@ -69,10 +70,13 @@ static FH_SINT32 set_intt(FH_UINT32 intt, FH_UINT8 frame)
 	       i2c_write16(0x3048, begin) ? -1 : 0;
 }
 
-/* U10.6: 256 / (256 - n) up to 32 times, and the digital gain behind it */
+/*
+ * U10.6: 256 / (256 - n) up to 32 times, and the digital gain behind it. The
+ * step is the last one below the gain asked for, never the one that is it.
+ */
 static FH_SINT32 set_gain(FH_UINT32 val, FH_UINT8 frame)
 {
-	FH_UINT32 analog, n, digital;
+	FH_UINT32 n, digital;
 
 	(void)frame;
 	if (val < MIN_GAIN)
@@ -80,8 +84,9 @@ static FH_SINT32 set_gain(FH_UINT32 val, FH_UINT8 frame)
 	if (val > MAX_GAIN)
 		val = MAX_GAIN;
 	gain = val;
-	analog = val > 0x800 ? 0x800 : val;
-	n = 256 - (256 * 64 + analog - 1) / analog;
+	n = val > 0x800 ? 248 : 255 - 256 * 64 / val;
+	if (val == MIN_GAIN)
+		n = 0;
 	digital = val >> 5 > 0x40 ? val >> 5 : 0x40;
 
 	if (val <= 0x400 && i2c_write16(0x3804, 0x10))
@@ -100,8 +105,9 @@ static FH_SINT32 set_frame_height(FH_UINT32 total)
 		total = MAX_LINES;
 	frame_lines = total;
 
+	/* The exposure is counted from the frame's end */
 	return i2c_write16(0x3021, total * 2 >> 8) ||
-	       i2c_write16(0x3020, total * 2) ? -1 : 0;
+	       i2c_write16(0x3020, total * 2) || set_intt(lines, 0) ? -1 : 0;
 }
 
 static FH_SINT32 set_flipmirror(FH_UINT32 stat)
@@ -165,7 +171,7 @@ static FH_SINT32 kick(FH_VOID)
 static FH_SINT32 set_sns_fmt(int fmt)
 {
 	struct mipi_conf mipi = {
-		.frq_range = R_700_749,
+		.frq_range = R_800_849,
 		.sensor_mode = NON_WDR,
 		.raw_type = RAW10,
 		.lane_num = 1,
@@ -181,8 +187,7 @@ static FH_SINT32 set_sns_fmt(int fmt)
 			return -1;
 	usleep(10000);
 	return i2c_write16(0x3141, 0x01) || set_frame_height(LINES) ||
-	       set_intt(lines, 0) || set_gain(gain, 0) ||
-	       set_flipmirror(turned) ? -1 : 0;
+	       set_gain(gain, 0) || set_flipmirror(turned) ? -1 : 0;
 }
 
 static FH_SINT32 get_vi_attr(ISP_VI_ATTR_S *vi)
@@ -197,7 +202,7 @@ static FH_SINT32 get_vi_attr(ISP_VI_ATTR_S *vi)
 	vi->u16InputWidth = vi->u16PicWidth = WIDTH;
 	vi->u16InputHeight = vi->u16PicHeight = HEIGHT;
 	vi->u16FrameRate = FPS;
-	vi->enBayerType = BAYER_GBRG;
+	vi->enBayerType = BAYER_RGGB;
 	return 0;
 }
 
@@ -217,11 +222,11 @@ static FH_SINT32 get_sns_reg(FH_UINT16 addr, FH_UINT16 *data)
 static FH_SINT32 get_ae_default(Sensor_AE_Default_S *ae)
 {
 	ae->minIntt = MIN_LINES;
-	ae->maxIntt = LINES - MARGIN;
+	ae->maxIntt = LINES - AE_MARGIN;
 	ae->minAGain = MIN_GAIN;
 	ae->maxAGain = MAX_GAIN;
 	ae->fullLineStd = LINES;
-	ae->MinRstLine = MARGIN;
+	ae->MinRstLine = AE_MARGIN;
 	return 0;
 }
 
@@ -229,7 +234,7 @@ static FH_SINT32 get_ae_info(Sensor_AE_INFO_S *ae)
 {
 	ae->currIntt = lines;
 	ae->currAGain = gain;
-	ae->currHsf = 1440;
+	ae->currHsf = LINES * FPS;
 	ae->currFrameH = frame_lines;
 	return 0;
 }
@@ -250,11 +255,11 @@ static FH_SINT32 common_if(unsigned int cmd, ISP_SENSOR_COMMON_CMD_DATA0 *data0,
 	return 0;
 }
 
-/* By set_flipmirror's value. The window moves with the picture. */
+/* By set_flipmirror's value */
 static FH_UINT32 *mirror_flip_bayer(void)
 {
 	static FH_UINT32 bayer[4] = {
-		BAYER_GBRG, BAYER_GBRG, BAYER_GBRG, BAYER_GBRG,
+		BAYER_RGGB, BAYER_GBRG, BAYER_GRBG, BAYER_BGGR,
 	};
 
 	return bayer;
