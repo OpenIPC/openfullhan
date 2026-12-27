@@ -572,6 +572,18 @@ static int fh_vpu_reset(struct fh_vpu *vpu)
 	return ret;
 }
 
+/* The next start is to have other blocks, or nobody is to have any */
+void fh_vpu_forget(struct fh_vpu *vpu, bool all)
+{
+	mutex_lock(&vpu->lock);
+	if (!vpu->running) {
+		vpu->prepared = false;
+		if (all)
+			fh_isp_unprepare(vpu->media->isp);
+	}
+	mutex_unlock(&vpu->lock);
+}
+
 int fh_vpu_reset_input(struct fh_vpu *vpu)
 {
 	int ret;

@@ -16,6 +16,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <mach/pmu.h>
@@ -106,21 +107,22 @@ static const char *const csi_clocks[] = {
 	"mipi_dphy_clk", "mipi_cfg_clk", "mipic_pclk_gate", "mipi_wrap_gate",
 };
 
-static unsigned int noise_filter;
-module_param(noise_filter, uint, 0644);
-MODULE_PARM_DESC(noise_filter, "Noise filters from the next start on: 0 none, 1 spatial, 2 temporal as well");
+/* In place of what a program asks for, so that a camera can do without it */
+static int noise_filter = -1;
+module_param(noise_filter, int, 0644);
+MODULE_PARM_DESC(noise_filter, "Noise filters from the next start on: -1 as asked for, 0 none, 1 spatial, 2 temporal as well");
 
-static bool tone_mapping;
-module_param(tone_mapping, bool, 0644);
-MODULE_PARM_DESC(tone_mapping, "Local tone mapping from the next start on");
+static int tone_mapping = -1;
+module_param(tone_mapping, int, 0644);
+MODULE_PARM_DESC(tone_mapping, "Local tone mapping from the next start on: -1 as asked for, 0 off, 1 on");
 
-static bool sharpening;
-module_param(sharpening, bool, 0644);
-MODULE_PARM_DESC(sharpening, "Sharpening from the next start on");
+static int sharpening = -1;
+module_param(sharpening, int, 0644);
+MODULE_PARM_DESC(sharpening, "Sharpening from the next start on: -1 as asked for, 0 off, 1 on");
 
-static bool dead_pixels;
-module_param(dead_pixels, bool, 0644);
-MODULE_PARM_DESC(dead_pixels, "Correction of single wrong pixels from the next start on");
+static int dead_pixels = -1;
+module_param(dead_pixels, int, 0644);
+MODULE_PARM_DESC(dead_pixels, "Correction of single wrong pixels from the next start on: -1 as asked for, 0 off, 1 on");
 
 /* What the temporal filter keeps between two pictures, and where it is told */
 enum { NR_PICTURE, NR_COEFF, NR_COEFF_2D, NR_STAT, NR_PLANES };
@@ -142,6 +144,12 @@ static const struct {
 /* A smaller picture has more cells than that is for */
 #define TONE_MIN_WIDTH		384
 #define TONE_MIN_HEIGHT		200
+
+/* The ones with memory of their own */
+#define ISP_FILTERS_DMA		(FH_ISP_NR_TEMPORAL | FH_ISP_TONE_MAPPING)
+
+/* What is to be done to one of them at the end of the picture under way */
+enum { STEP_NONE, STEP_ALONE, STEP_KEEP, STEP_USE, STEP_OFF };
 
 struct fh_isp {
 	struct fh_media *media;
@@ -165,9 +173,15 @@ struct fh_isp {
 	unsigned int nr_width, nr_height;
 	/* The tone mapping's, of what the last picture had where */
 	struct fh_media_mem *tone_mem;
-	u32 filters;
-	/* Pictures since the start, until what looks at the last one is on */
-	unsigned int nr_step;
+	unsigned int width, height;
+	/* Asked for by a file, that after the parameters, and what there is */
+	struct fh_media_file *wanted_by;
+	u32 wanted, asked, filters;
+	/* Those with their registers set since the last reset */
+	u32 setup;
+	/* A block is switched against the interrupt */
+	spinlock_t step_lock;
+	unsigned int nr_step, tone_step;
 
 	wait_queue_head_t wait;
 	u32 starts;
@@ -185,49 +199,56 @@ static void fh_isp_update(struct fh_isp *isp, unsigned int reg, u32 clear,
 	writel((readl(isp->regs + reg) & ~clear) | set, isp->regs + reg);
 }
 
-static void fh_isp_tone_step(struct fh_isp *isp)
+/*
+ * Both blocks look at what the last picture had where. A picture is kept from
+ * the second one on, and the third is the first to use the one before.
+ */
+static unsigned int fh_isp_tone_step(struct fh_isp *isp, unsigned int step)
 {
 	static const u32 states[] = {
-		ISP_DRC_ALONE, ISP_DRC_ALONE | ISP_DRC_KEEP, ISP_DRC_KEEP,
+		[STEP_ALONE] = ISP_DRC_ALONE,
+		[STEP_KEEP] = ISP_DRC_ALONE | ISP_DRC_KEEP,
+		[STEP_USE] = ISP_DRC_KEEP,
+		[STEP_OFF] = ISP_DRC_ALONE,
 	};
 
 	fh_isp_update(isp, ISP_DRC_CTRL, ISP_DRC_ALONE | ISP_DRC_KEEP,
-		      states[isp->nr_step - 1]);
+		      states[step]);
+
+	return step < STEP_USE ? step + 1 : STEP_NONE;
 }
 
-/*
- * A picture is kept from the second one on, and the third is the first with
- * statistics of the one before.
- */
-static void fh_isp_nr_step(struct fh_isp *isp)
+static unsigned int fh_isp_nr_step(struct fh_isp *isp, unsigned int step)
 {
-	bool temporal = isp->filters & FH_ISP_NR_TEMPORAL;
-
-	if (isp->filters & FH_ISP_TONE_MAPPING)
-		fh_isp_tone_step(isp);
-
-	switch (isp->nr_step++) {
-	case 1:
-		if (!temporal)
-			break;
+	switch (step) {
+	case STEP_ALONE:
+	case STEP_OFF:
 		fh_isp_update(isp, ISP_NR, 0, ISP_NR_BYPASS);
 		fh_isp_update(isp, ISP_NR3D_CTRL, ISP_NR3D_KEEP, 0);
 		fh_isp_update(isp, ISP_NR3D_STAT, ISP_NR3D_STAT_USE, 0);
 		break;
-	case 2:
-		if (!temporal)
-			break;
+	case STEP_KEEP:
 		fh_isp_update(isp, ISP_NR, ISP_NR_BYPASS, 0);
 		fh_isp_update(isp, ISP_NR3D_CTRL, 0, ISP_NR3D_KEEP);
 		break;
-	case 3:
-		if (temporal)
-			fh_isp_update(isp, ISP_NR3D_STAT, 0,
-				      ISP_NR3D_STAT_USE);
-		isp->nr_step = 0;
-		writel(ISP_INT_RUN, isp->regs + ISP_INT_ENABLE);
+	case STEP_USE:
+		fh_isp_update(isp, ISP_NR3D_STAT, 0, ISP_NR3D_STAT_USE);
 		break;
 	}
+
+	return step < STEP_USE ? step + 1 : STEP_NONE;
+}
+
+static void fh_isp_step(struct fh_isp *isp)
+{
+	spin_lock(&isp->step_lock);
+	if (isp->tone_step)
+		isp->tone_step = fh_isp_tone_step(isp, isp->tone_step);
+	if (isp->nr_step)
+		isp->nr_step = fh_isp_nr_step(isp, isp->nr_step);
+	if (!isp->tone_step && !isp->nr_step)
+		writel(ISP_INT_RUN, isp->regs + ISP_INT_ENABLE);
+	spin_unlock(&isp->step_lock);
 }
 
 static irqreturn_t fh_isp_irq(int irq, void *data)
@@ -239,8 +260,8 @@ static irqreturn_t fh_isp_irq(int irq, void *data)
 		return IRQ_NONE;
 
 	writel(status, isp->regs + ISP_INT_STATUS);
-	if (status & ISP_INT_BACK_END && isp->nr_step)
-		fh_isp_nr_step(isp);
+	if (status & ISP_INT_BACK_END && (isp->nr_step || isp->tone_step))
+		fh_isp_step(isp);
 	if (status & ISP_INT_PICTURE_END) {
 		fh_vpu_picture_end(isp->media->vpu);
 		WRITE_ONCE(isp->ends, isp->ends + 1);
@@ -425,127 +446,250 @@ static void fh_isp_dma_prepare(struct fh_isp *isp)
 }
 
 /* The sizes that go with the strides of fh_isp_size() */
-static int fh_isp_nr_memory(struct fh_isp *isp, unsigned int width,
-			    unsigned int height)
+static size_t fh_isp_nr_layout(struct fh_isp *isp, u32 *offset)
 {
-	u32 quarter = height / 4 * (ALIGN(width / 4 * 10, 64) / 8);
+	u32 quarter = isp->height / 4 *
+		      (ALIGN(isp->width / 4 * 10, 64) / 8);
 	const u32 sizes[NR_PLANES] = {
-		[NR_PICTURE] = height * (ALIGN(width * 10, 64) / 8),
+		[NR_PICTURE] = isp->height * (ALIGN(isp->width * 10, 64) / 8),
 		[NR_COEFF] = quarter,
 		[NR_COEFF_2D] = quarter,
 		[NR_STAT] = NR_STAT_SIZE,
 	};
-	u32 offset[NR_PLANES], total = 0;
-	struct fh_media_mem *mem;
 	unsigned int i;
+	size_t total = 0;
 
 	for (i = 0; i < NR_PLANES; i++) {
 		offset[i] = total;
 		total += ALIGN(sizes[i], NR_ALIGN);
 	}
-	if (!isp->nr_mem || isp->nr_width != width ||
-	    isp->nr_height != height) {
-		fh_isp_nr_free(isp);
-		mem = fh_media_alloc_driver(isp->media, total);
-		if (IS_ERR(mem))
-			return PTR_ERR(mem);
-		isp->nr_mem = mem;
-		isp->nr_width = width;
-		isp->nr_height = height;
-	}
-	memset(isp->nr_mem->cpu, 0, total);
-	wmb();
-	for (i = 0; i < ARRAY_SIZE(nr_addresses); i++)
-		writel(isp->nr_mem->dma + offset[nr_addresses[i].plane],
-		       isp->regs + nr_addresses[i].reg);
+
+	return total;
+}
+
+static int fh_isp_nr_alloc(struct fh_isp *isp)
+{
+	u32 offset[NR_PLANES];
+	size_t size = fh_isp_nr_layout(isp, offset);
+	struct fh_media_mem *mem;
+
+	if (isp->nr_mem && isp->nr_width == isp->width &&
+	    isp->nr_height == isp->height)
+		return 0;
+
+	fh_isp_nr_free(isp);
+	mem = fh_media_alloc_driver(isp->media, size);
+	if (IS_ERR(mem))
+		return PTR_ERR(mem);
+	isp->nr_mem = mem;
+	isp->nr_width = isp->width;
+	isp->nr_height = isp->height;
 
 	return 0;
 }
 
-/* Behind a reset: without a filter nothing of it is written */
-static void fh_isp_nr_prepare(struct fh_isp *isp, unsigned int width,
-			      unsigned int height)
+static int fh_isp_tone_alloc(struct fh_isp *isp)
 {
-	unsigned int mode = READ_ONCE(noise_filter);
-	int ret;
+	struct fh_media_mem *mem;
 
-	if (mode < 2)
-		fh_isp_nr_free(isp);
-	if (!mode)
-		return;
+	if (isp->width < TONE_MIN_WIDTH || isp->height < TONE_MIN_HEIGHT)
+		return -EINVAL;
+	if (isp->tone_mem)
+		return 0;
 
-	isp->filters |= FH_ISP_NR_SPATIAL;
-	if (mode > 1) {
-		ret = fh_isp_nr_memory(isp, width, height);
-		if (!ret)
-			isp->filters |= FH_ISP_NR_TEMPORAL;
-		else
-			dev_warn(isp->media->dev,
-				 "no memory for the temporal noise filter: %d\n",
-				 ret);
+	mem = fh_media_alloc_driver(isp->media, TONE_STAT_SIZE);
+	if (IS_ERR(mem))
+		return PTR_ERR(mem);
+	isp->tone_mem = mem;
+
+	return 0;
+}
+
+/* What a program asks for, after the parameters */
+static u32 fh_isp_effective(u32 wanted)
+{
+	const struct {
+		int param;
+		u32 filter;
+	} others[] = {
+		{ READ_ONCE(tone_mapping), FH_ISP_TONE_MAPPING },
+		{ READ_ONCE(sharpening), FH_ISP_SHARPENING },
+		{ READ_ONCE(dead_pixels), FH_ISP_DEAD_PIXELS },
+	};
+	int noise = READ_ONCE(noise_filter);
+	unsigned int i;
+
+	if (noise >= 0)
+		wanted &= ~(FH_ISP_NR_SPATIAL | FH_ISP_NR_TEMPORAL);
+	if (noise > 0)
+		wanted |= FH_ISP_NR_SPATIAL | FH_ISP_NR_SPATIAL_ALL;
+	if (noise > 1)
+		wanted |= FH_ISP_NR_TEMPORAL;
+	for (i = 0; i < ARRAY_SIZE(others); i++) {
+		if (others[i].param >= 0)
+			wanted &= ~others[i].filter;
+		if (others[i].param > 0)
+			wanted |= others[i].filter;
 	}
-	if (!(isp->filters & FH_ISP_NR_TEMPORAL)) {
-		fh_isp_update(isp, ISP_BYPASS, 0, ISP_BYPASS_NR3D);
-		writel(ISP_NR_BYPASS, isp->regs + ISP_NR);
-		return;
-	}
+
+	return wanted;
+}
+
+/* The spatial filters alone */
+static void fh_isp_nr_alone(struct fh_isp *isp)
+{
+	fh_isp_update(isp, ISP_BYPASS, 0, ISP_BYPASS_NR3D);
+	writel(ISP_NR_BYPASS, isp->regs + ISP_NR);
+}
+
+static void fh_isp_nr_prepare(struct fh_isp *isp)
+{
+	u32 offset[NR_PLANES];
+	size_t size = fh_isp_nr_layout(isp, offset);
+	unsigned int i;
+
+	memset(isp->nr_mem->cpu, 0, size);
+	wmb();
+	for (i = 0; i < ARRAY_SIZE(nr_addresses); i++)
+		writel(isp->nr_mem->dma + offset[nr_addresses[i].plane],
+		       isp->regs + nr_addresses[i].reg);
 	fh_isp_dma_prepare(isp);
 	writel(ISP_NR_BYPASS, isp->regs + ISP_NR);
 	writel(ISP_NR3D_MODE, isp->regs + ISP_NR3D_CTRL);
 }
 
-/*
- * Behind a reset, and the registers of the block that work without it:
- * libisp has the others
- */
-static void fh_isp_tone_prepare(struct fh_isp *isp, unsigned int width,
-				unsigned int height)
+/* The registers the block works without; libisp has the others */
+static void fh_isp_tone_prepare(struct fh_isp *isp)
 {
-	struct fh_media_mem *mem;
 	unsigned int i;
 
-	if (!READ_ONCE(tone_mapping) || width < TONE_MIN_WIDTH ||
-	    height < TONE_MIN_HEIGHT) {
-		fh_isp_tone_free(isp);
-		return;
-	}
-	if (!isp->tone_mem) {
-		mem = fh_media_alloc_driver(isp->media, TONE_STAT_SIZE);
-		if (IS_ERR(mem)) {
-			dev_warn(isp->media->dev,
-				 "no memory for the tone mapping: %ld\n",
-				 PTR_ERR(mem));
-			return;
-		}
-		isp->tone_mem = mem;
-	}
 	memset(isp->tone_mem->cpu, 0, TONE_STAT_SIZE);
 	wmb();
 	for (i = 0; i < 2; i++)
 		writel(isp->tone_mem->dma, isp->regs + ISP_TONE_STAT(i));
 	fh_isp_dma_prepare(isp);
-	isp->filters |= FH_ISP_TONE_MAPPING;
 }
 
-static void fh_isp_blocks_prepare(struct fh_isp *isp, unsigned int width,
-				  unsigned int height)
+/* Behind a reset: without a block nothing of it is written */
+static void fh_isp_blocks_prepare(struct fh_isp *isp)
 {
-	isp->filters = 0;
-	isp->nr_step = 0;
-	fh_isp_nr_prepare(isp, width, height);
-	fh_isp_tone_prepare(isp, width, height);
-	if (READ_ONCE(sharpening))
-		isp->filters |= FH_ISP_SHARPENING;
-	if (READ_ONCE(dead_pixels))
-		isp->filters |= FH_ISP_DEAD_PIXELS;
+	u32 filters = fh_isp_effective(isp->wanted);
+	int ret;
+
+	isp->asked = filters;
+	isp->nr_step = STEP_NONE;
+	isp->tone_step = STEP_NONE;
+
+	ret = filters & FH_ISP_NR_TEMPORAL ? fh_isp_nr_alloc(isp) : 0;
+	if (ret) {
+		dev_warn(isp->media->dev,
+			 "no memory for the temporal noise filter: %d\n", ret);
+		filters &= ~FH_ISP_NR_TEMPORAL;
+	}
+	if (filters & FH_ISP_NR_TEMPORAL) {
+		fh_isp_nr_prepare(isp);
+	} else {
+		fh_isp_nr_free(isp);
+		if (filters & FH_ISP_NR_SPATIAL)
+			fh_isp_nr_alone(isp);
+	}
+
+	ret = filters & FH_ISP_TONE_MAPPING ? fh_isp_tone_alloc(isp) : 0;
+	if (ret) {
+		dev_warn(isp->media->dev, "no tone mapping: %d\n", ret);
+		filters &= ~FH_ISP_TONE_MAPPING;
+	}
+	if (filters & FH_ISP_TONE_MAPPING)
+		fh_isp_tone_prepare(isp);
+	else
+		fh_isp_tone_free(isp);
+
+	isp->filters = filters;
+	isp->setup = filters & ISP_FILTERS_DMA;
 }
 
 /* The memory, once the image processor has stopped */
 void fh_isp_unprepare(struct fh_isp *isp)
 {
 	isp->filters = 0;
+	isp->setup = 0;
 	fh_isp_nr_free(isp);
 	fh_isp_tone_free(isp);
+}
+
+/*
+ * The memory of a block stays, and its registers with it, until the next
+ * start: so one that has been on comes back while pictures run. The first
+ * time it takes a start, as the vendor writes the shares of the lines' memory
+ * and the addresses at one only.
+ */
+static int fh_isp_switch(struct fh_isp *isp, u32 *filters)
+{
+	u32 on = *filters & ~isp->filters, off = isp->filters & ~*filters;
+	bool had_nr = isp->nr_mem;
+	int ret = 0;
+
+	if (on & FH_ISP_NR_TEMPORAL)
+		ret = fh_isp_nr_alloc(isp);
+	if (!ret && on & FH_ISP_TONE_MAPPING) {
+		ret = fh_isp_tone_alloc(isp);
+		if (ret && !had_nr)
+			fh_isp_nr_free(isp);
+	}
+	if (ret)
+		return ret;
+	if (on & ISP_FILTERS_DMA & ~isp->setup) {
+		*filters = isp->filters | FH_ISP_FILTERS_RESTART;
+		return 0;
+	}
+
+	if (on & FH_ISP_NR_SPATIAL && !(isp->setup & FH_ISP_NR_TEMPORAL))
+		fh_isp_nr_alone(isp);
+
+	spin_lock_irq(&isp->step_lock);
+	if ((on | off) & FH_ISP_NR_TEMPORAL)
+		isp->nr_step = on & FH_ISP_NR_TEMPORAL ? STEP_ALONE : STEP_OFF;
+	if ((on | off) & FH_ISP_TONE_MAPPING)
+		isp->tone_step = on & FH_ISP_TONE_MAPPING ? STEP_ALONE :
+							     STEP_OFF;
+	if ((on | off) & ISP_FILTERS_DMA) {
+		/* One from before is of no picture to come */
+		writel(ISP_INT_BACK_END, isp->regs + ISP_INT_STATUS);
+		writel(ISP_INT_RUN | ISP_INT_BACK_END,
+		       isp->regs + ISP_INT_ENABLE);
+	}
+	isp->filters = *filters;
+	spin_unlock_irq(&isp->step_lock);
+
+	return 0;
+}
+
+static int fh_isp_set_filters(struct fh_media_file *file, u32 __user *arg)
+{
+	struct fh_isp *isp = file->media->isp;
+	u32 wanted, filters;
+	int ret;
+
+	if (get_user(wanted, arg))
+		return -EFAULT;
+	if (wanted & ~FH_ISP_FILTERS_ALL)
+		return -EINVAL;
+	if ((isp->owner && isp->owner != file) ||
+	    (isp->wanted && isp->wanted_by != file))
+		return -EBUSY;
+
+	filters = fh_isp_effective(wanted);
+	if (isp->owner) {
+		ret = fh_isp_switch(isp, &filters);
+		if (ret)
+			return ret;
+	}
+	isp->wanted = wanted;
+	isp->wanted_by = file;
+	if (!isp->owner && filters != isp->asked)
+		fh_vpu_forget(isp->media->vpu, false);
+
+	return put_user(filters, arg);
 }
 
 /* From a reset to a picture with nothing done to it: linear, no filters */
@@ -593,7 +737,9 @@ int fh_isp_prepare(struct fh_isp *isp, unsigned int width, unsigned int height)
 	writel(0x00010007, regs + ISP_GAMMA_CTRL);
 	writel(0x40, regs + ISP_CONTRAST);
 	writel(ISP_YC_CHROMA_ON, regs + ISP_YC_CTRL);
-	fh_isp_blocks_prepare(isp, width, height);
+	isp->width = width;
+	isp->height = height;
+	fh_isp_blocks_prepare(isp);
 
 	return 0;
 }
@@ -611,9 +757,12 @@ static int fh_isp_start(struct fh_media_file *file)
 	if (ret)
 		return ret;
 
-	isp->nr_step = !!(isp->filters &
-			  (FH_ISP_NR_TEMPORAL | FH_ISP_TONE_MAPPING));
-	writel(ISP_INT_RUN | (isp->nr_step ? ISP_INT_BACK_END : 0),
+	if (isp->filters & FH_ISP_NR_TEMPORAL)
+		isp->nr_step = STEP_ALONE;
+	if (isp->filters & FH_ISP_TONE_MAPPING)
+		isp->tone_step = STEP_ALONE;
+	writel(ISP_INT_RUN |
+	       (isp->filters & ISP_FILTERS_DMA ? ISP_INT_BACK_END : 0),
 	       isp->regs + ISP_INT_ENABLE);
 	isp->owner = file;
 
@@ -625,14 +774,17 @@ static void fh_isp_stop(struct fh_isp *isp)
 	void __iomem *regs = isp->regs;
 
 	fh_vpu_suspend(isp->media->vpu);
+	spin_lock_irq(&isp->step_lock);
+	isp->nr_step = STEP_NONE;
+	isp->tone_step = STEP_NONE;
 	writel(0, regs + ISP_INT_ENABLE);
+	spin_unlock_irq(&isp->step_lock);
 	writel(0, regs + ISP_PKG);
 	writel(ISP_PIPE_STOP, regs + ISP_PIPE_CTRL);
 	/* What is on its way goes to memory within three pictures */
 	msleep(100);
 	writel(~0, regs + ISP_INT_STATUS);
 	synchronize_irq(isp->irq);
-	isp->nr_step = 0;
 	isp->owner = NULL;
 	wake_up_all(&isp->wait);
 }
@@ -700,6 +852,9 @@ long fh_isp_ioctl(struct fh_media_file *file, unsigned int cmd,
 	case FH_ISP_FILTERS:
 		ret = put_user(isp->filters, (u32 __user *)arg);
 		break;
+	case FH_ISP_SET_FILTERS:
+		ret = fh_isp_set_filters(file, arg);
+		break;
 	case FH_ISP_START:
 		ret = fh_isp_start(file);
 		break;
@@ -724,6 +879,12 @@ void fh_isp_release(struct fh_media_file *file)
 		fh_isp_stop(isp);
 	if (isp->csi_owner == file)
 		fh_input_stop(isp);
+	if (isp->wanted_by == file) {
+		if (isp->wanted && !isp->owner)
+			fh_vpu_forget(isp->media->vpu, true);
+		isp->wanted = 0;
+		isp->wanted_by = NULL;
+	}
 	mutex_unlock(&isp->lock);
 }
 
@@ -757,6 +918,7 @@ int fh_isp_probe(struct fh_media *media, struct platform_device *pdev)
 
 	isp->media = media;
 	mutex_init(&isp->lock);
+	spin_lock_init(&isp->step_lock);
 	init_waitqueue_head(&isp->wait);
 
 	isp->regs = fh_isp_map(pdev, "isp");

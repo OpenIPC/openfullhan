@@ -269,11 +269,11 @@ struct fh_bgm_state {
  */
 #define FH_ISP_PREPARE		_IO('F', 0x26)
 /*
- * FH8852V201: the noise filters and the other blocks there are until the next
- * FH_ISP_PREPARE, by the module's noise_filter, tone_mapping, sharpening and
- * dead_pixels. The temporal filter is bypassed for the first
- * pictures, and FH_ISP_NR_PICTURES after the start its register is the
- * caller's.
+ * FH8852V201: the noise filters and the other blocks that are on. What they
+ * are to be comes from FH_ISP_SET_FILTERS and is the file's; the module's
+ * parameters go before it. The temporal filter is bypassed for the first
+ * pictures, and FH_ISP_NR_PICTURES after it has been switched its register is
+ * the caller's.
  */
 #define FH_ISP_NR_SPATIAL	(1 << 0)
 #define FH_ISP_NR_TEMPORAL	(1 << 1)
@@ -281,7 +281,17 @@ struct fh_bgm_state {
 #define FH_ISP_TONE_MAPPING	(1 << 2)
 #define FH_ISP_SHARPENING	(1 << 3)
 #define FH_ISP_DEAD_PIXELS	(1 << 4)
+#define FH_ISP_FILTERS_ALL	0x1f
+/* Out: all the spatial filters, by the module's parameter */
+#define FH_ISP_NR_SPATIAL_ALL	(1 << 5)
+/* Out of FH_ISP_SET_FILTERS: nothing has changed, it takes a stop and start */
+#define FH_ISP_FILTERS_RESTART	(1U << 31)
 #define FH_ISP_FILTERS		_IOR('F', 0x27, __u32)
+/*
+ * In: the ones wanted; out: the ones on. While pictures run -ENOMEM if one
+ * has no memory, which changes nothing; otherwise from FH_ISP_PREPARE on.
+ */
+#define FH_ISP_SET_FILTERS	_IOWR('F', 0x28, __u32)
 #define FH_VPU_INPUT		_IOW('F', 0x30, struct fh_vpu_input)
 #define FH_VPU_CHANNEL		_IOWR('F', 0x31, struct fh_vpu_channel)
 #define FH_VPU_GET		_IOWR('F', 0x32, struct fh_vpu_frame)
