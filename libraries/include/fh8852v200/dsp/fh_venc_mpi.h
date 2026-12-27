@@ -225,10 +225,10 @@ typedef struct {
 } FH_VENC_CHN_CONFIG;
 
 typedef struct {
-	FH_SIZE size;
 	FH_ADDR lumma_addr;
 	FH_ADDR chroma_addr;
 	FH_UINT64 time_stamp;
+	FH_SIZE size;
 } FH_ENC_FRAME;
 
 typedef struct {
