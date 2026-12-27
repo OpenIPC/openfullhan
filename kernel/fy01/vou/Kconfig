@@ -1,0 +1,4 @@
+config	VIDEO_MOLCHIP_VOU
+	tristate "MOLCHIP VOU support"
+	help
+	   This module makes the MOLCHIP VOU Controller available.

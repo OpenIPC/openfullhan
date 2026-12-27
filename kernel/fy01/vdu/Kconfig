@@ -1,0 +1,4 @@
+config VIDEO_MOLCHIP_VDU
+	tristate "MOLCHIP VDU support"
+	help
+		This module makes the MOLCHIP VDU Controller available.

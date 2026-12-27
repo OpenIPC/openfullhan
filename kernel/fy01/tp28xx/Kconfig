@@ -1,0 +1,4 @@
+config	VIDEO_MOLCHIP_TP28XX
+	bool "MOLCHIP TP28XX support"
+	help
+	   This module makes the TP28XX available.
