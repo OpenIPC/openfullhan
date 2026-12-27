@@ -149,9 +149,15 @@ with these changes measured on that camera.
   shadows and mid-tones, slightly lower highlights. The similar tables at
   `0x6e8`, `0x968` and `0xaa8` changed nothing visible when scaled and are left
   alone.
-- **3D noise reduction:** the coefficient-index nibbles at `0x334` set to 0
-  and the strength curve at `0x33c` halved, which removes the ghosting trails
-  behind dark objects moving against a dark background.
+- **3D noise reduction** (`0x334`, 12 nibbles, and `0x33c`, 12 bytes, both one
+  per gain step; by their place in the file, `u08CoefIdxMap` and `u08MtStrMap`
+  of `ISP_NR3D_CFG`). In `mis4001_mipi_attr.hex` the index is 1 at the first
+  three steps, as in OVOS05, and 0 above. The strength is `40 30 18` at the
+  first three steps, raised from OVOS05's `0b 0a 0a`, and OVOS05's above. A
+  higher strength left a weaker trail behind a hand moving in daylight, judged
+  by eye at 1x gain; this combination has not been checked in the dark. The
+  night file keeps the earlier values, index 0 and the strength halved, which
+  left a clear trail in daylight.
 
 ### JX-K05 (`fh8852v100/soi_jxk05`)
 
