@@ -135,20 +135,25 @@ with these changes measured on that camera.
   scaled to 50 %. The OVOS05 values are about 2x too high for this sensor and
   turned shadows green; checked on a ColorChecker shown on a monitor (dark
   greys neutral; 30 % goes magenta). In `mis4001_mipi_attr.hex` the first three
-  steps are then raised by 5 %, against a purple tint in daylight shadows, and
-  the last four (256x and up) lowered by 10 %, against a teal one at dusk.
+  steps are then 2000: at 1x gain 2074 left blacks short of red and 1870 turned
+  them magenta. The last four (256x and up) are lowered by 10 %, against a teal
+  tint at dusk.
 - **Colour matrices** (`0x238`, 4 x 24 bytes, 3x3 int13 with rows summing to
-  512): in `mis4001_mipi_attr.hex`, `[[653, -223, 82], [-163, 844, -169], [-5,
-  -161, 678]]`, fitted to a second camera (XM530V200 + SC2336P) looking at the
-  same scene in daylight. The night file keeps the earlier, gentler `[[561, -76,
-  27], [-178, 721, -31], [-8, -26, 546]]`, under which blue leaned cyan.
-- **Saturation map** (`0x638`, 12 bytes, one per gain step), in
-  `mis4001_mipi_attr.hex`: scaled by 1.24.
+  512): in `mis4001_mipi_attr.hex`, `[[612, -126, 26], [-89, 721, -120], [5,
+  -56, 563]]`, fitted to a second camera looking at the same scene in daylight.
+  The night file keeps the earlier `[[561, -76, 27], [-178, 721, -31], [-8,
+  -26, 546]]`, under which blue leaned cyan.
+- **Saturation by brightness** (`0x65c`, 128 bytes, indexed by about half the
+  8-bit luma, and `0x650`, 12 bytes, its weight per gain step; by their place in
+  the file, `u08Gain` and `u08GainWeightMap` of `ISP_SAT_CFG`). In
+  `mis4001_mipi_attr.hex` the first 18 entries are scaled by 0.4, rising to 1 at
+  entry 20, against a blue tint in blacks. The weight is 255 at the first three
+  steps; at OVOS05's 128 the table hardly acted. Ending the ramp higher dulled
+  dark reds.
 - **Gamma** (`0x828`, 160 x u16, 10-bit output; the input steps look like 64 of
-  1, 48 of 4 and 48 of 16), in `mis4001_mipi_attr.hex`: deeper blacks, lifted
-  shadows and mid-tones, slightly lower highlights. The similar tables at
-  `0x6e8`, `0x968` and `0xaa8` changed nothing visible when scaled and are left
-  alone.
+  1, 48 of 4 and 48 of 16), in `mis4001_mipi_attr.hex`: deeper blacks and lower
+  mid-tones, a little more at the very top. The similar tables at `0x6e8`,
+  `0x968` and `0xaa8` changed nothing visible when scaled and are left alone.
 - **3D noise reduction** (`0x334`, 12 nibbles, and `0x33c`, 12 bytes, both one
   per gain step; by their place in the file, `u08CoefIdxMap` and `u08MtStrMap`
   of `ISP_NR3D_CFG`). In `mis4001_mipi_attr.hex` the index is 1 at the first
