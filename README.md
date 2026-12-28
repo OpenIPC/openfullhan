@@ -60,7 +60,7 @@ as source.
 
 Its ISP defaults are the SDK's JX-F22 tables and its `.hex` tuning the SDK's
 GC4633 file until the sensor is tuned on a camera, with three changes. The
-night file is another one, described after them.
+night and white lamp files are others, described after them.
 
 The SDK ships one GC4633 file as both its day and night tuning, and it is a
 night one: the 16-bit word at `0x78` is `0x0040`, as in the stock PB1's own
@@ -101,6 +101,13 @@ reduction (`0x204`) and 3D noise reduction (`0x1c4`) are among the blocks that
 differ; the GC4633 file's are close to OS05A's. The file has no saturation, so
 it is for a grey night only. It is 3268 bytes, the whole of `libisp`'s table;
 the day file is 2924, and what follows is zero only if the loader pads it.
+
+`gc4653_mipi_whitelight_attr.hex`, for a night in colour under the white lamp,
+is from the same stock firmware (md5 `6ff3af76baade04d04f22468942eb902`), with
+the same two changes and by the same owner. Under that lamp, in video at
+15 fps, the day file here measured 20.2 of noise and this one 6.1; the stock
+firmware measured 5.8 at 12 fps, with stronger colour (mean saturation 90, 70
+here).
 
 ### MIS4001 (`fh8852v200/imagedesign_mis4001`)
 
