@@ -587,6 +587,25 @@ __error_exit:
 	return ret;
 }
 
+/*
+ * A mapping keeps its memory: fork() and mremap() make ones that p->mapped does
+ * not know of, and those outlive IOC_MMB_USER_UNMAP and IOC_MMB_FREE.
+ */
+static void mmz_vma_open(struct vm_area_struct *vma)
+{
+	fyl_mmb_get(vma->vm_private_data);
+}
+
+static void mmz_vma_close(struct vm_area_struct *vma)
+{
+	fyl_mmb_put(vma->vm_private_data);
+}
+
+static const struct vm_operations_struct mmz_vm_ops = {
+	.open	= mmz_vma_open,
+	.close	= mmz_vma_close,
+};
+
 static int mmz_userdev_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct mmb_info *p;
@@ -624,6 +643,10 @@ static int mmz_userdev_mmap(struct file *file, struct vm_area_struct *vma)
 			    vma->vm_end-vma->vm_start,
 			    vma->vm_page_prot))
 		return -EAGAIN;
+
+	vma->vm_private_data = p->mmb;
+	vma->vm_ops = &mmz_vm_ops;
+	mmz_vma_open(vma);
 
 	return 0;
 }
