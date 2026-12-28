@@ -20,6 +20,8 @@ static FH_UINT32 frame_lines;
 static FH_UINT32 lines;
 static FH_UINT32 gain;
 static FH_UINT32 turned;
+static int (*found_id)(void);
+static int found;
 
 int sensor_write16(unsigned int reg, unsigned int val)
 {
@@ -41,13 +43,22 @@ int sensor_read8(unsigned int reg)
 	return i2c_read(reg);
 }
 
+static void leave(void)
+{
+	i2c_close();
+	found_id = NULL;
+}
+
 int sensor_find(unsigned int addr, int (*read_id)(void), int id)
 {
 	if (i2c_open(addr))
 		return -1;
-	if (read_id() == id)
+	if (read_id() == id) {
+		found_id = read_id;
+		found = id;
 		return 0;
-	i2c_close();
+	}
+	leave();
 	return -1;
 }
 
@@ -112,7 +123,7 @@ static FH_VOID reset(FH_VOID)
 static FH_SINT32 deinit(FH_VOID)
 {
 	sensor.stream(0);
-	i2c_close();
+	leave();
 	return 0;
 }
 
@@ -230,7 +241,7 @@ static FH_UINT32 *mirror_flip_bayer(void)
 /* Without a word to the clock: that would reset it */
 static FH_SINT32 is_connected(void)
 {
-	return !sensor.find();
+	return found_id ? found_id() == found : !sensor.find();
 }
 
 static struct isp_sensor_if sensor_if = {
@@ -261,7 +272,7 @@ EXPORT struct isp_sensor_if *Sensor_Create(void)
 {
 	if (init())
 		return NULL;
-	i2c_close();
+	leave();
 	sensor_if.name = (FH_CHAR *)sensor.name;
 	return &sensor_if;
 }
