@@ -341,7 +341,7 @@ static bool range_ok(u32 phys, u32 size)
 	return phys && size && size - 1 <= U32_MAX - phys;
 }
 
-/* The block is in use by uid from the start */
+/* The block is in use by uid from the start. Not for VB_EXT2: a free entry there may be lent */
 u32 VB_AddBlkToPool(u32 pool, u32 phys, u32 size, u32 uid)
 {
 	struct vb_pool *p;
@@ -353,7 +353,7 @@ u32 VB_AddBlkToPool(u32 pool, u32 phys, u32 size, u32 uid)
 
 	spin_lock_bh(&vb_lock);
 	p = pool_get(pool);
-	if (p && p->kind != VB_REAL && p->free_cnt && !list_find(&p->busy, phys)) {
+	if (p && p->kind == VB_EXT && p->free_cnt && !list_find(&p->busy, phys)) {
 		b = list_first_entry(&p->free, struct vb_blk, list);
 		b->phys = phys;
 		b->size = size;
