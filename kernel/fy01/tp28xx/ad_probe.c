@@ -61,7 +61,6 @@
 
 
 struct cdev ad_cdev;
-static int major;
 static int minor;
 static dev_t devno;
 static struct class *cls;
@@ -86,7 +85,6 @@ static int mc_ad_dev_init(void)
 		pr_err("fail to alloc_chrdev_region, %s !\n", AD_NAME);
 		return rtn;
 	}
-	major = MAJOR(devno);
 	minor = MINOR(devno);
 
 	cdev_init(&ad_cdev, &tp28xx_fops);
@@ -94,32 +92,40 @@ static int mc_ad_dev_init(void)
 	rtn = cdev_add(&ad_cdev, devno, 1);
 	if (rtn) {
 		pr_err("fail to register %s dev !\n", AD_NAME);
-		return rtn;
+		goto err_region;
 	}
 
 	cls = class_create(AD_CLASS_NAME);
 	if (IS_ERR(cls)) {
 		pr_err("fail to create %s !\n", AD_CLASS_NAME);
-		return -EBUSY;
+		rtn = PTR_ERR(cls);
+		goto err_cdev;
 	}
 
 	test_device = device_create(cls, NULL, devno, NULL, AD_NAME);
 	if (IS_ERR(test_device)) {
 		pr_err("fail to create %s device !\n", AD_NAME);
-		return -EBUSY;
+		rtn = PTR_ERR(test_device);
+		goto err_class;
 	}
 
-	return rtn;
+	return 0;
 
+err_class:
+	class_destroy(cls);
+err_cdev:
+	cdev_del(&ad_cdev);
+err_region:
+	unregister_chrdev_region(devno, 1);
+	return rtn;
 }
 
 static void mc_ad_dev_deinit(void)
 {
-	if (cls) {
-		device_destroy(cls, devno);
-		class_destroy(cls);
-	}
-	unregister_chrdev(major, AD_NAME);
+	device_destroy(cls, devno);
+	class_destroy(cls);
+	cdev_del(&ad_cdev);
+	unregister_chrdev_region(devno, 1);
 }
 
 
@@ -132,6 +138,8 @@ static int molchip_ad_probe(struct platform_device *pdev)
 	struct mc_ad_ctl* tp_ctl;
 
 	tp_ctl = devm_kzalloc(dev, sizeof(*tp_ctl), GFP_KERNEL);
+	if (!tp_ctl)
+		return -ENOMEM;
 
 	tp_ctl->dev = &pdev->dev;
 
@@ -158,9 +166,6 @@ init_exit:
 
 static void molchip_ad_remove(struct platform_device *pdev)
 {
-	struct mc_ad_ctl *tp_ctl = platform_get_drvdata(pdev);
-
-	devm_kfree(&pdev->dev, tp_ctl);
 	mc_ad_dev_deinit();
 }
 
@@ -187,7 +192,8 @@ static int mc_ad_init(void)
 }
 static void mc_ad_exit(void)
 {
-	return platform_driver_unregister(&mc_ad_driver);
+	platform_driver_unregister(&mc_ad_driver);
+	tp28xx_i2c_exit();
 }
 
 module_init(mc_ad_init);

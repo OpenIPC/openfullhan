@@ -28,6 +28,7 @@ typedef enum{
 }ad_cmd;
 
 
+void tp28xx_i2c_exit(void);
 int tp28xx_open(struct inode *inode, struct file *file);
 long tp28xx_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 

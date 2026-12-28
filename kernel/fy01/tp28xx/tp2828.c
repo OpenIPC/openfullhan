@@ -25,6 +25,7 @@ struct viu_i2c_mgr
 	struct i2c_board_info *viu_i2c_info;
 	uint8_t i2c_addr;
 	uint8_t i2c_inited;
+	int err;
 };
 
 static struct viu_i2c_mgr g_viu_i2c_tp0={0};
@@ -39,37 +40,70 @@ static struct viu_i2c_mgr* viu_i2c_client_init_tp(int ad_id)
 		viu_mgr = &g_viu_i2c_tp1;
 		i2c_info=&viu_board_info_tp1;
 	}
+	/* A new start for a chip that did not answer */
+	viu_mgr->err = 0;
 	if(viu_mgr->i2c_inited == 0){
-		viu_mgr->i2c_inited = 1;
 		d_inf(D_INF_INFO,"viu_i2c_client_init_tp:%d\n",ad_id);
 		viu_mgr->i2c_addr = i2c_info->addr;
 		viu_mgr->viu_i2c_info = i2c_info;
 		viu_mgr->viu_i2c_adapter = i2c_get_adapter(0);
 		if (!viu_mgr->viu_i2c_adapter){
-			d_inf(D_INF_ERR,"viu_i2c_adapter failxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
+			d_inf(D_INF_ERR,"no i2c adapter 0\n");
 			return NULL;
 		}
 		viu_mgr->viu_i2c_client = i2c_new_client_device(viu_mgr->viu_i2c_adapter, viu_mgr->viu_i2c_info);
 		if (IS_ERR(viu_mgr->viu_i2c_client)) {
-			d_inf(D_INF_ERR,"viu_i2c_client failxxxxxxxxxxxxxxxxxxxxxxxxxxx\n");
+			d_inf(D_INF_ERR,"no i2c client at 0x%x\n",viu_mgr->i2c_addr);
 			i2c_put_adapter(viu_mgr->viu_i2c_adapter);
+			viu_mgr->viu_i2c_client = NULL;
+			viu_mgr->viu_i2c_adapter = NULL;
 			return NULL;
 		}
 		viu_mgr->viu_i2c_client->addr = viu_mgr->i2c_addr;
+		viu_mgr->i2c_inited = 1;
 		d_inf(D_INF_INFO,"viu_i2c_client_init_tp ok\n");
 	}
 	return viu_mgr;
 }
-/*
-static void viu_i2c_client_exit_tp(void)
+
+static void viu_i2c_client_exit_tp(struct viu_i2c_mgr *viu_mgr)
 {
-	i2c_unregister_device(g_viu_i2c_tp.viu_i2c_client);
+	if (!viu_mgr->i2c_inited)
+		return;
+	i2c_unregister_device(viu_mgr->viu_i2c_client);
+	i2c_put_adapter(viu_mgr->viu_i2c_adapter);
+	viu_mgr->i2c_inited = 0;
 }
-*/
+
+void tp28xx_i2c_exit(void)
+{
+	viu_i2c_client_exit_tp(&g_viu_i2c_tp0);
+	viu_i2c_client_exit_tp(&g_viu_i2c_tp1);
+}
+
+/*
+ * A few tries, and after a chip that does not answer nothing more until the
+ * next setup: that is hundreds of registers.
+ */
+static int tp28xx_transfer(struct viu_i2c_mgr *i2c_mgr, struct i2c_msg *msg, u8 reg_addr)
+{
+	int ret = -EIO, i;
+
+	if (i2c_mgr->err)
+		return i2c_mgr->err;
+	for (i = 0; i < 5; i++) {
+		ret = i2c_transfer(i2c_mgr->viu_i2c_adapter, msg, 1);
+		if (ret == 1)
+			return 0;
+	}
+	i2c_mgr->err = ret < 0 ? ret : -EIO;
+	d_inf(D_INF_ERR,"i2c 0x%x, register 0x%x: error %d\n",i2c_mgr->i2c_addr,reg_addr,i2c_mgr->err);
+	return i2c_mgr->err;
+}
+
 static u8 tp28xx_byte_read(struct viu_i2c_mgr * i2c_mgr,u8 reg_addr)
 {
 	u8 ret_data = 0x0;
-	int ret=0;
 	struct i2c_msg msg;
 	u8 val[2];
 	msg.addr = i2c_mgr->i2c_addr;
@@ -77,24 +111,15 @@ static u8 tp28xx_byte_read(struct viu_i2c_mgr * i2c_mgr,u8 reg_addr)
 	msg.len = 1;//addr
 	msg.buf = val;
 	val[0] = reg_addr & 0xff;
-	while(1){
-		ret = i2c_transfer(i2c_mgr->viu_i2c_adapter, &msg, 1);
-		if (ret < 0) {
-			d_inf(D_INF_ERR,"viu_i2c_read:0x%x err\n",reg_addr);
-		}else{
-			break;
-		}
-	}
+	if (tp28xx_transfer(i2c_mgr, &msg, reg_addr))
+		return 0;
 	msg.addr = i2c_mgr->i2c_addr;
 	msg.flags = I2C_M_RD;//0 w;1 read
 	msg.len = 1;//addr
 	msg.buf = val;
 	val[0] = reg_addr & 0xff;
-	ret = i2c_transfer(i2c_mgr->viu_i2c_adapter, &msg, 1);
-	if (ret < 0) {
-		d_inf(D_INF_ERR,"viu_i2c_read:0x%x err\n",reg_addr);
+	if (tp28xx_transfer(i2c_mgr, &msg, reg_addr))
 		return 0;
-	}
 	ret_data = val[0];
 	//d_inf(D_INF_INFO,"viu read data:0x%x\n",ret_data);
 	return ret_data;
@@ -103,7 +128,6 @@ static u8 tp28xx_byte_read(struct viu_i2c_mgr * i2c_mgr,u8 reg_addr)
 //8 bit addr+8 bit value
 static int tp28xx_byte_write(struct viu_i2c_mgr * i2c_mgr, unsigned char reg_addr, unsigned char value)
 {
-	int ret=0;
 	struct i2c_msg msg;
 	u8 val[2];
 	msg.addr = i2c_mgr->i2c_addr;
@@ -112,15 +136,7 @@ static int tp28xx_byte_write(struct viu_i2c_mgr * i2c_mgr, unsigned char reg_add
 	msg.buf = val;
 	val[0] = reg_addr & 0xff;
 	val[1] = value & 0xff;
-	while(1){
-		ret = i2c_transfer(i2c_mgr->viu_i2c_adapter, &msg, 1);
-		if (ret < 0) {
-			d_inf(D_INF_ERR,"viu_i2c_write:0x%x err\n",reg_addr);
-		}else{
-			break;
-		}
-	}
-	return ret;
+	return tp28xx_transfer(i2c_mgr, &msg, reg_addr);
 }
 
 static void tp2802_write_table(struct viu_i2c_mgr * i2c_mgr,unsigned char addr, unsigned char *tbl_ptr, unsigned char tbl_cnt)
@@ -3430,6 +3446,9 @@ int mc_tp2828_module_init(int mux_num,int fps_mode,int port_id,int is_dll_mode,v
 
     dump_tp_reg(viu_mgr);
 
+	if (viu_mgr->err)
+		return viu_mgr->err;
+
     d_inf(D_INF_INFO,"TP2802 Driver Init Successful!\n");
 
     return 0;
@@ -3442,6 +3461,8 @@ int mc_tp28xx_tmp_test_3(int caseid)
 	struct viu_i2c_mgr *viu_mgr;
 	pr_info("mc_tp28xx_tmp_test_3:%d\n",caseid);
     viu_mgr = viu_i2c_client_init_tp(0);
+	if(viu_mgr == NULL)
+		return -1;
 	if(caseid == 0){
 		tp28xx_byte_write(viu_mgr,0x40,0x0);
 		tp28xx_byte_write(viu_mgr,0x35,0x5);
@@ -3449,7 +3470,7 @@ int mc_tp28xx_tmp_test_3(int caseid)
 	}else{
 		tp28xx_byte_write(viu_mgr,0x35,0x45);
 	}
-	return 0;
+	return viu_mgr->err;
 }
 EXPORT_SYMBOL(mc_tp28xx_tmp_test_3);
 
@@ -3465,6 +3486,7 @@ int mc_tp2828_audio_init(int port_id)
 	}
 
 	TP28xx_AudioInit(audio_mgr);
+	rtn = audio_mgr->err;
 exit:
 	return rtn;
 }
