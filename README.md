@@ -59,18 +59,18 @@ as source.
 | `fh8852v200` | `imagedesign_mis4001` | MIS4001, 2560x1440 at 15, 20 and 25 fps, MIPI 2-lane RAW10 | The library in the Tuya F1602-D2's stock firmware (see below) |
 
 Its ISP defaults are the SDK's JX-F22 tables and its `.hex` tuning the SDK's
-GC4633 files until the sensor is tuned on a camera, with two changes.
+GC4633 file until the sensor is tuned on a camera, with three changes. The
+night file is another one, described after them.
 
 The SDK ships one GC4633 file as both its day and night tuning, and it is a
 night one: the 16-bit word at `0x78` is `0x0040`, as in the stock PB1's own
 GC4653 night tuning, where every day tuning in the SDK, and the PB1's own
 GC4653 day tuning, has `0x0100`. In `gc4653_mipi_attr.hex` that word is
-`0x0100`, so the day file matches the SDK's day tunings; the night file keeps
-`0x0040`. What the word controls is not known. The grey day picture first
+`0x0100`, so the day file matches the SDK's day tunings. What the word controls is not known. The grey day picture first
 seen on a PB1 (OpenIPC/firmware#1610) was majestic's, not this word's: it went
 away with a majestic fix, and nobody has tested the old value since.
 
-In both, offset `0x6e` is `0x00`, not GC4633's `0x02`. Bit 1 there tells `libispcore`
+Offset `0x6e` is `0x00`, not GC4633's `0x02`. Bit 1 there tells `libispcore`
 that the sensor applies white balance itself, through the driver's
 `get_awb_gain`. The GC4653 driver does not, so the ISP is left with zero
 gains and the white-balance loop divides by zero (SIGFPE in `SetWbGain`).
@@ -85,6 +85,22 @@ green and blue test objects and a phone photo of the same scene. The file with
 those bytes scaled, under a majestic that does not apply `image.saturation`,
 looked the same (OpenIPC/firmware#1610). The SDK's JX-F22 night tuning zeroes
 the bytes at `0x4a0`-`0x4a1`, which is how this block was found.
+
+The night file, `gc4653_mipi_night_attr.hex`, is the PB1's own, from the GC4653 tables in
+its stock firmware (`/usr/app/sensor`, `gc4653_mipi_night_attr.hex`, md5
+`92c3fecd455f02815d61e0ac63e5c9e5`), as tried and measured by a PB1 owner
+(OpenIPC/firmware#3418), with two changes of theirs:
+
+- the first four bytes are `00 00 01 00`, the version `libisp` V1.2.0 expects;
+- `0x2c`-`0x87`, the exposure record and the start of white balance's, come
+  from the day file here (`0x78` and `0x6e` with them). With the stock exposure the picture came out dark.
+
+Under the IR lamp at 15 fps, the same scene measured 16.3 of noise with the
+GC4633 file and 6.4 with this one, at the same brightness. The 2D noise
+reduction (`0x204`) and 3D noise reduction (`0x1c4`) are among the blocks that
+differ; the GC4633 file's are close to OS05A's. The file has no saturation, so
+it is for a grey night only. It is 3268 bytes, the whole of `libisp`'s table;
+the day file is 2924, and what follows is zero only if the loader pads it.
 
 ### MIS4001 (`fh8852v200/imagedesign_mis4001`)
 
