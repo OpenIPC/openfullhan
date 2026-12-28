@@ -92,12 +92,14 @@ static int vppu_proc_show(struct seq_file *m, void *v)
 static bool get_number(const char *text, const char *name, int *val)
 {
 	const char *p = strstr(text, name);
-	char number[8];
+	char number[8] = {};
 
 	if (!p)
 		return false;
 	p += strlen(name);
 	strscpy(number, p);
+	if (!number[0])
+		return false;
 	number[1 + strspn(number + 1, "0123456789")] = 0;
 	return !kstrtoint(number, 10, val);
 }
