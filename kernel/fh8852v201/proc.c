@@ -146,27 +146,38 @@ static const struct file_operations fh_proc_bgm_ops = {
 	.release = single_release,
 };
 
+static const struct {
+	const char *name;
+	umode_t mode;
+	const struct file_operations *ops;
+} fh_proc_entries[] = {
+	{ "driver/vmm", 0444, &fh_proc_vmm_ops },
+	{ "driver/vpu", 0644, &fh_proc_vpu_ops },
+	{ "driver/enc", 0644, &fh_proc_enc_ops },
+	{ "driver/bgm", 0444, &fh_proc_bgm_ops },
+};
+
 int fh_proc_probe(struct fh_media *media)
 {
-	if (proc_create_data("driver/vmm", 0444, NULL, &fh_proc_vmm_ops,
-			     media) &&
-	    proc_create_data("driver/vpu", 0644, NULL, &fh_proc_vpu_ops,
-			     media) &&
-	    proc_create_data("driver/enc", 0644, NULL, &fh_proc_enc_ops,
-			     media) &&
-	    proc_create_data("driver/bgm", 0444, NULL, &fh_proc_bgm_ops,
-			     media))
-		return 0;
+	unsigned int i;
 
-	fh_proc_remove(media);
+	for (i = 0; i < ARRAY_SIZE(fh_proc_entries); i++) {
+		if (proc_create_data(fh_proc_entries[i].name,
+				     fh_proc_entries[i].mode, NULL,
+				     fh_proc_entries[i].ops, media))
+			continue;
+		while (i--)
+			remove_proc_entry(fh_proc_entries[i].name, NULL);
+		return -ENOMEM;
+	}
 
-	return -ENOMEM;
+	return 0;
 }
 
 void fh_proc_remove(struct fh_media *media)
 {
-	remove_proc_subtree("driver/vmm", NULL);
-	remove_proc_subtree("driver/vpu", NULL);
-	remove_proc_subtree("driver/enc", NULL);
-	remove_proc_subtree("driver/bgm", NULL);
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(fh_proc_entries); i++)
+		remove_proc_entry(fh_proc_entries[i].name, NULL);
 }
