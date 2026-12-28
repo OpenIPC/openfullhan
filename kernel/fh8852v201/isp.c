@@ -674,8 +674,7 @@ static int fh_isp_set_filters(struct fh_media_file *file, u32 __user *arg)
 		return -EFAULT;
 	if (wanted & ~FH_ISP_FILTERS_ALL)
 		return -EINVAL;
-	if ((isp->owner && isp->owner != file) ||
-	    (isp->wanted && isp->wanted_by != file))
+	if (isp->owner && isp->owner != file)
 		return -EBUSY;
 
 	filters = fh_isp_effective(wanted);
@@ -690,6 +689,16 @@ static int fh_isp_set_filters(struct fh_media_file *file, u32 __user *arg)
 		fh_vpu_forget(isp->media->vpu, false);
 
 	return put_user(filters, arg);
+}
+
+/* What another program has asked for is not for this one's pictures */
+static void fh_isp_take_over(struct fh_isp *isp, struct fh_media_file *file)
+{
+	if (!isp->wanted || isp->wanted_by == file)
+		return;
+	fh_vpu_forget(isp->media->vpu, true);
+	isp->wanted = 0;
+	isp->wanted_by = NULL;
 }
 
 /* From a reset to a picture with nothing done to it: linear, no filters */
@@ -752,6 +761,7 @@ static int fh_isp_start(struct fh_media_file *file)
 	if (isp->owner)
 		return -EBUSY;
 
+	fh_isp_take_over(isp, file);
 	writel(readl(isp->regs + ISP_INT_STATUS), isp->regs + ISP_INT_STATUS);
 	ret = fh_vpu_resume(isp->media->vpu);
 	if (ret)
@@ -846,8 +856,12 @@ long fh_isp_ioctl(struct fh_media_file *file, unsigned int cmd,
 			fh_input_stop(isp);
 		break;
 	case FH_ISP_PREPARE:
-		ret = isp->owner ? -EBUSY :
-		      fh_vpu_reset_input(isp->media->vpu);
+		if (isp->owner) {
+			ret = -EBUSY;
+			break;
+		}
+		fh_isp_take_over(isp, file);
+		ret = fh_vpu_reset_input(isp->media->vpu);
 		break;
 	case FH_ISP_FILTERS:
 		ret = put_user(isp->filters, (u32 __user *)arg);
