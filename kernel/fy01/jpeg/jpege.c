@@ -372,6 +372,24 @@ static int pic_check(struct jpege_chn *c, const struct video_frame_info *f)
 	return 0;
 }
 
+/*
+ * User space says where the planes are and how long their lines, and the codec
+ * reads what it is told to. What a compressed picture takes is not known.
+ */
+static int pic_check_room(const struct video_frame_info *f)
+{
+	u64 luma = (u64)f->stride[0] * f->height;
+
+	if (f->compress_mode != COMPRESS_MODE_NONE)
+		return 0;
+	if (luma > jpeg_media_room(f->phys[0]) || luma / 2 > jpeg_media_room(f->phys[1])) {
+		jpeg_err("no media memory for %ux%u, stride %u, at 0x%08x and 0x%08x\n",
+			 f->width, f->height, f->stride[0], f->phys[0], f->phys[1]);
+		return ERR_ILLEGAL_PARAM;
+	}
+	return 0;
+}
+
 static void pad_right(void *plane, u32 w, u32 h, u32 stride, u32 pad)
 {
 	for (; h; h--, plane += stride)
@@ -890,13 +908,10 @@ static int jpege_send(u32 chn, const struct video_frame_info *f)
 		return ERR_NOTREADY;
 	c->stats.sent++;
 	ret = pic_check(c, f);
+	if (!ret)
+		ret = pic_check_room(f);
 	if (ret)
 		return ret;
-	/* The codec reads it: the compressed ones have no chroma of their own */
-	if (f->compress_mode == COMPRESS_MODE_NONE && !jpeg_media_room(f->phys[1])) {
-		jpeg_err("no media memory at 0x%08x\n", f->phys[1]);
-		return ERR_ILLEGAL_PARAM;
-	}
 	return pic_queue(c, f, false);
 }
 
