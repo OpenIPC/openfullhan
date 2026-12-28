@@ -172,6 +172,7 @@ void noise_update(struct isp *isp, const struct isp_block_cfg *config,
 				   cnr->u08ColThl;
 		n->cnr.high = map ? at_gain(cnr->u08ColThhMap, gain) :
 				    cnr->u08ColThh;
+		n->cnr.low = min_u32(n->cnr.low, 254);
 		if (n->cnr.high <= n->cnr.low)
 			n->cnr.high = n->cnr.low + 1;
 	}
