@@ -13,26 +13,14 @@
 #include <asm/cacheflush.h>
 
 #include "i2s.h"
-#include "media-mem.h"
 #include "sys.h"
-
-/*
- * Bytes of media memory from phys on. User space gives these addresses, and
- * the copying must not leave its memory.
- */
-static u32 media_room(u32 phys)
-{
-	unsigned long offset;
-	fyl_mmb_t *mmb = fyl_mmb_getby_phys_2(phys, &offset);
-
-	return mmb && offset < mmb->length ? mmb->length - offset : 0;
-}
 
 /* ---- queues ---- */
 
 static void buf_free(struct i2s_buf *b)
 {
 	iounmap((void __iomem *)b->virt);
+	fyl_mmb_put(b->mmb);
 	kfree(b);
 }
 
@@ -60,7 +48,9 @@ int i2s_buf_enqueue(struct i2s_dev *i2s, u32 chn, u32 phys, u32 size)
 {
 	struct i2s_queue *q = queue_of(i2s, chn);
 	u32 step = i2s_step(i2s, i2s->period);
+	unsigned long room;
 	struct i2s_buf *b;
+	fyl_mmb_t *mmb;
 	int ret = 0;
 
 	if (!q) {
@@ -71,19 +61,30 @@ int i2s_buf_enqueue(struct i2s_dev *i2s, u32 chn, u32 phys, u32 size)
 		dev_err(i2s->dev, "a buffer of %#x bytes, with %#x a period\n", size, step);
 		return -EINVAL;
 	}
-	if (size > media_room(phys)) {
+	/*
+	 * User space gives these addresses, and may free the memory while it is
+	 * queued: the copying must not leave it, nor lose it.
+	 */
+	mmb = fyl_mmb_get_phys(phys, &room);
+	if (!mmb || size > room) {
 		dev_err(i2s->dev, "no media memory for %#x bytes at %#x\n", size, phys);
+		if (mmb)
+			fyl_mmb_put(mmb);
 		return -EINVAL;
 	}
 
 	b = kzalloc(sizeof(*b), GFP_KERNEL);
-	if (!b)
+	if (!b) {
+		fyl_mmb_put(mmb);
 		return -ENOMEM;
+	}
+	b->mmb = mmb;
 	b->phys = phys;
 	b->size = size;
 	/* User space may have it cached; the copying cleans the cache */
 	b->virt = (u8 *)ioremap_cache(phys, size);
 	if (!b->virt) {
+		fyl_mmb_put(mmb);
 		kfree(b);
 		return -ENOMEM;
 	}

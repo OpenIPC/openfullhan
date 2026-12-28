@@ -18,6 +18,8 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
+#include "media-mem.h"
+
 #define I2S_DEVS	4
 #define I2S_MAX_CHN	20
 #define I2S_MAX_BUFS	64	/* a queue's, with the one in use */
@@ -188,6 +190,7 @@ struct i2s_buf {
 	struct list_head list;
 	u32 phys;
 	u32 size;
+	fyl_mmb_t *mmb;		/* held until the buffer is done */
 	u8 *virt;
 	u32 pos;		/* bytes filled or played */
 	u64 pts;
