@@ -164,6 +164,7 @@ int CMPI_LogGetLevel(u32 mod, u32 *level)
 
 static int set_level_by_name(const char *name, u32 level)
 {
+	char mod[MAX_MOD_NAME];
 	int i;
 
 	if (level > FY_LOG_DEBUG)
@@ -173,9 +174,7 @@ static int set_level_by_name(const char *name, u32 level)
 		return 0;
 	}
 	for (i = 0; i < FY_ID_LOG_BUTT; i++) {
-		const char *mod = CMPI_GetModuleName(i);
-
-		if (mod && !strcmp(mod, name))
+		if (CMPI_CopyModuleName(i, mod, sizeof(mod)) && !strcmp(mod, name))
 			return CMPI_LogSetLevel(i, level);
 	}
 	return -EINVAL;
@@ -238,7 +237,7 @@ static ssize_t logger_read(struct file *file, char __user *buf, size_t count,
 {
 	struct log_reader *r = file->private_data;
 	struct log_entry e;
-	const char *mod;
+	char mod[MAX_MOD_NAME];
 	struct tm tm;
 	ssize_t ret;
 	int n;
@@ -270,10 +269,11 @@ static ssize_t logger_read(struct file *file, char __user *buf, size_t count,
 	spin_unlock_irq(&ring.lock);
 
 	time64_to_tm(e.sec, 0, &tm);
-	mod = CMPI_GetModuleName(e.mod);
+	if (!CMPI_CopyModuleName(e.mod, mod, sizeof(mod)))
+		strscpy(mod, "(null)");
 	n = scnprintf(r->out, LOG_PREFIX_MAX,
 		      "<%d>[%6s][%04ld-%02d-%02d %02d:%02d:%02d.%06d] ",
-		      e.level, mod ?: "(null)", tm.tm_year + 1900, tm.tm_mon + 1,
+		      e.level, mod, tm.tm_year + 1900, tm.tm_mon + 1,
 		      tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, e.usec);
 	memcpy(r->out + n, r->text, e.len);
 	/* The prefix is longer than the header that count was checked against */
@@ -334,7 +334,7 @@ static long logger_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	void __user *uarg = (void __user *)arg;
 	struct log_level_arg a;
-	const char *name;
+	char name[MAX_MOD_NAME];
 
 	switch (cmd) {
 	case LOG_IOC_SET_LEVEL:
@@ -351,8 +351,7 @@ static long logger_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		if (CMPI_LogGetLevel(a.mod, &a.level))
 			return -EINVAL;
-		name = CMPI_GetModuleName(a.mod);
-		if (name)
+		if (CMPI_CopyModuleName(a.mod, name, sizeof(name)))
 			strscpy_pad(a.name, name);
 		return copy_to_user(uarg, &a, sizeof(a)) ? -EFAULT : 0;
 	case LOG_IOC_GET_SIZE:
@@ -389,7 +388,7 @@ static struct fymedia_device log_dev = {
 
 static int log_proc_show(struct seq_file *m, void *v)
 {
-	const char *name;
+	char name[MAX_MOD_NAME];
 	int i;
 
 	seq_puts(m, "\n[LOG] Version:[openfullhan]\n\n");
@@ -398,8 +397,7 @@ static int log_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "%3d(KB) %8d\n\n", ring.size >> 10, READ_ONCE(ring.wpos) & (ring.size - 1));
 	seq_puts(m, "-----CURRENT LOG LEVEL---------------------------------------------------------\n");
 	for (i = 0; i < FY_ID_LOG_BUTT; i++) {
-		name = CMPI_GetModuleName(i);
-		if (name)
+		if (CMPI_CopyModuleName(i, name, sizeof(name)))
 			seq_printf(m, "%s\t:  %d\n", name, log_level[i]);
 	}
 	return 0;

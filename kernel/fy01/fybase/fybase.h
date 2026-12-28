@@ -78,7 +78,7 @@ struct umap_module {
 	const char *version;
 };
 
-const char *CMPI_GetModuleName(u32 id);
+bool CMPI_CopyModuleName(u32 id, char *name, size_t len);
 struct umap_module *CMPI_GetModuleById(u32 id);
 void *CMPI_GetModuleFuncById(u32 id);
 void CMPI_StopModules(void);

@@ -53,13 +53,24 @@ struct umap_module *CMPI_GetModuleById(u32 id)
 }
 EXPORT_SYMBOL(CMPI_GetModuleById);
 
-const char *CMPI_GetModuleName(u32 id)
+/* A copy, for the module may go as soon as the lock is dropped */
+bool CMPI_CopyModuleName(u32 id, char *name, size_t len)
 {
-	struct umap_module *m = CMPI_GetModuleById(id);
+	struct umap_module *m;
+	unsigned long flags;
+	bool found = false;
 
-	return m ? m->name : NULL;
+	spin_lock_irqsave(&mod_lock, flags);
+	list_for_each_entry(m, &mod_list, list) {
+		if (m->id == id) {
+			strscpy(name, m->name, len);
+			found = true;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&mod_lock, flags);
+	return found;
 }
-EXPORT_SYMBOL(CMPI_GetModuleName);
 
 void *CMPI_GetModuleFuncById(u32 id)
 {
