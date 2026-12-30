@@ -89,6 +89,9 @@ What the owner measured against the GC4633 file, same scene, 15 fps:
 | Day, mean saturation | 68 | 109 | 97, another day |
 | Day, blown out | 7.6% | 5.0% | 9.2%, another day |
 
+The night and white lamp files are used only by a streamer that changes files at
+night; one that loads a tuning once uses the day file.
+
 The night file has no saturation, so it is for a grey night only. The colours of
 the day file are stronger than those of the GC4633 file, which a PB1 owner
 had scaled down by 42/50 (OpenIPC/firmware#1610); majestic's `image.saturation`
