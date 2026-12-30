@@ -58,33 +58,48 @@ as source.
 | `fh8852v100` | `soi_jxk05` | SOI JX-K05, 2560x1944 at 12.5-25 fps, MIPI 4-lane RAW10 | The JX-K05 driver in a Herospeed firmware for the Ginzzu HK-4xxW add-on cameras (see below) |
 | `fh8852v200` | `imagedesign_mis4001` | MIS4001, 2560x1440 at 15, 20 and 25 fps, MIPI 2-lane RAW10 | The library in the Tuya F1602-D2's stock firmware (see below) |
 
-Its ISP defaults are the SDK's JX-F22 tables and its `.hex` tuning the SDK's
-GC4633 files until the sensor is tuned on a camera, with two changes.
+Its ISP defaults are the SDK's JX-F22 tables. Its three `.hex` tunings are the
+PB1's own, from the GC4653 tables in its stock firmware (`/usr/app/sensor`), as
+tried and measured by a PB1 owner (OpenIPC/firmware#3418):
 
-The SDK ships one GC4633 file as both its day and night tuning, and it is a
-night one: the 16-bit word at `0x78` is `0x0040`, as in the stock PB1's own
-GC4653 night tuning, where every day tuning in the SDK, and the PB1's own
-GC4653 day tuning, has `0x0100`. In `gc4653_mipi_attr.hex` that word is
-`0x0100`, so the day file matches the SDK's day tunings; the night file keeps
-`0x0040`. What the word controls is not known. The grey day picture first
-seen on a PB1 (OpenIPC/firmware#1610) was majestic's, not this word's: it went
-away with a majestic fix, and nobody has tested the old value since.
+| File | For | md5 of the stock file |
+|---|---|---|
+| `gc4653_mipi_attr.hex` | day | `aa12acbccda726aaded3bd019f4ccf67` |
+| `gc4653_mipi_night_attr.hex` | a grey night, under the IR lamp | `92c3fecd455f02815d61e0ac63e5c9e5` |
+| `gc4653_mipi_whitelight_attr.hex` | a night in colour, under the white lamp | `6ff3af76baade04d04f22468942eb902` |
 
-In both, offset `0x6e` is `0x00`, not GC4633's `0x02`. Bit 1 there tells `libispcore`
-that the sensor applies white balance itself, through the driver's
-`get_awb_gain`. The GC4653 driver does not, so the ISP is left with zero
-gains and the white-balance loop divides by zero (SIGFPE in `SetWbGain`).
-Every other 2560x1440 tuning in the SDK (GC4623, OS05A) has `0x00` there.
+Each has the same two changes, the owner's:
 
-In the day file, the saturation is lower than GC4633's: the level at `0x4a1`
-and the 12 gain steps at `0x4a4`-`0x4af` are scaled by 42/50 (`0x60` to
-`0x50`; `48 48 44 40 40 30 28 20 18 12 10 10` to `3c 3c 39 35 35 28 21 1a 14
-0f 0d 0d`). On a PB1, GC4633's values gave colours its owner called "very
-saturated and unrealistic". With majestic's `image.saturation`, 42 matched red,
-green and blue test objects and a phone photo of the same scene. The file with
-those bytes scaled, under a majestic that does not apply `image.saturation`,
-looked the same (OpenIPC/firmware#1610). The SDK's JX-F22 night tuning zeroes
-the bytes at `0x4a0`-`0x4a1`, which is how this block was found.
+- the first four bytes are `00 00 01 00`, the version `libisp` V1.2.0 expects;
+- `0x2c`-`0x87`, the exposure record and the start of white balance's, come
+  from the SDK's GC4633 file, which was the tuning here before. With the stock
+  exposure the night picture came out dark. In that range the 16-bit word at
+  `0x78` is `0x0100`, as in every day tuning in the SDK, and offset `0x6e` is
+  `0x00`, not GC4633's `0x02`: bit 1 there tells `libispcore` that the sensor
+  applies white balance itself, through the driver's `get_awb_gain`. The GC4653
+  driver does not, so the ISP is left with zero gains and the white-balance
+  loop divides by zero (SIGFPE in `SetWbGain`).
+
+What the owner measured against the GC4633 file, same scene, 15 fps:
+
+| | GC4633 file | This file | Stock firmware |
+|---|---|---|---|
+| IR lamp, noise in a snapshot | 16.3 | 6.4 | |
+| White lamp, noise in video | 20.2 | 6.1 | 5.8 |
+| Day, mean saturation | 68 | 109 | 97, another day |
+| Day, blown out | 7.6% | 5.0% | 9.2%, another day |
+
+The night and white lamp files are used only by a streamer that changes files at
+night; one that loads a tuning once uses the day file.
+
+The night file has no saturation, so it is for a grey night only. The colours of
+the day file are stronger than those of the GC4633 file, which a PB1 owner
+had scaled down by 42/50 (OpenIPC/firmware#1610); majestic's `image.saturation`
+does the same.
+
+The GC4633 file cannot share a running ISP with these. Bit 6 of `0x4b0` is set
+in it, which tells `libispcore` not to write the sharpening curves, so after a
+night the day picture kept the night's and was harsher than after a start.
 
 ### MIS4001 (`fh8852v200/imagedesign_mis4001`)
 
