@@ -71,6 +71,8 @@ void awb_controller_set_defaults(struct awb_config *cfg)
 	cfg->mode = AWB_MODE_WHITE_POINT;
 	cfg->min_gain = AWB_MIN_GAIN_Q9;
 	cfg->max_gain = AWB_MAX_GAIN_Q9;
+	cfg->locus = awb_locus_q12;
+	cfg->warmth = 256;
 }
 
 static int32_t ratio_log(uint64_t num, uint64_t den)
@@ -90,8 +92,8 @@ void awb_controller_init(struct awb_controller *awb, const struct awb_config *cf
 	awb->current_gain_r = awb->current_gain_g = awb->current_gain_b = AWB_UNIT_GAIN_Q9;
 	awb->target_gain_r = awb->target_gain_g = awb->target_gain_b = AWB_UNIT_GAIN_Q9;
 	for (i = 0; i < n; i++) {
-		awb->locus[i + 1][0] = ratio_log(awb_locus_q12[i][0], 4096);
-		awb->locus[i + 1][1] = ratio_log(awb_locus_q12[i][1], 4096);
+		awb->locus[i + 1][0] = ratio_log(awb->config.locus[i][0], 4096);
+		awb->locus[i + 1][1] = ratio_log(awb->config.locus[i][1], 4096);
 	}
 	for (i = 0; i < 2; i++) {
 		awb->locus[0][i] = awb->locus[1][i] +
@@ -148,8 +150,10 @@ void awb_controller_sync(struct awb_controller *awb)
 	if (!awb->current_gain_r || !awb->current_gain_g || !awb->current_gain_b)
 		return;
 	/* A neutral surface reads B/G = gain_g / gain_b, R/G likewise. */
-	awb->wp_x = ratio_log(awb->current_gain_g, awb->current_gain_b);
-	awb->wp_y = ratio_log(awb->current_gain_g, awb->current_gain_r);
+	awb->wp_x = ratio_log(awb->current_gain_g, awb->current_gain_b) +
+		    ratio_log(awb->config.warmth, 256);
+	awb->wp_y = ratio_log(awb->current_gain_g, awb->current_gain_r) +
+		    ratio_log(awb->config.warmth, 256);
 	awb->apply_pending = false;
 	if (locus_distance(awb, awb->wp_x, awb->wp_y, NULL, NULL) >= ZONE * ZONE) {
 		awb->wp_x = awb->locus[DEFAULT_POINT + 1][0];
@@ -289,6 +293,7 @@ static bool apply_white_point(struct awb_controller *awb)
 {
 	uint16_t old_r = awb->current_gain_r, old_g = awb->current_gain_g;
 	uint16_t old_b = awb->current_gain_b;
+	int32_t more = ratio_log(awb->config.warmth, 256);
 	int32_t lo = 0;
 
 	if (awb->wp_x > lo)
@@ -296,8 +301,8 @@ static bool apply_white_point(struct awb_controller *awb)
 	if (awb->wp_y > lo)
 		lo = awb->wp_y;
 	awb->target_gain_g = gain_from_ratio(-lo, &awb->config);
-	awb->target_gain_b = gain_from_ratio(awb->wp_x - lo, &awb->config);
-	awb->target_gain_r = gain_from_ratio(awb->wp_y - lo, &awb->config);
+	awb->target_gain_b = gain_from_ratio(awb->wp_x - lo - more, &awb->config);
+	awb->target_gain_r = gain_from_ratio(awb->wp_y - lo - more, &awb->config);
 	awb->current_gain_r = awb->target_gain_r;
 	awb->current_gain_g = awb->target_gain_g;
 	awb->current_gain_b = awb->target_gain_b;
