@@ -80,11 +80,13 @@ Each has these changes, the owner's:
   driver does not, so the ISP is left with zero gains and the white-balance
   loop divides by zero (SIGFPE in `SetWbGain`);
 - in the night and white lamp files the longest exposure, the 16-bit word at
-  `0x38`, is 2995 lines and not the GC4633 file's 1495. The driver starts at a
+  `0x38`, is 2968 lines and not the GC4633 file's 1495. The driver starts at a
   full frame and the AE leaves that alone in the dark, so with 1495 a camera
   started in the dark ran at 2968 lines at 15 fps, and one started in daylight
-  stayed at 1495 all night. `libispcore` keeps it within one frame, so the frame
-  rate does not drop. The day file keeps 1495.
+  stayed at 1495 all night. 2968 is the longest that fits the 3000-line frame of 15 fps:
+  the sensor needs 32 lines after it. At a higher rate `libispcore` stops at 5
+  lines less than a frame, so the sensor makes the frame 27 lines longer, 1.2 %
+  at 20 fps and 1.8 % at 30. The day file keeps 1495.
 
 What the owner measured against the GC4633 file, same scene, 15 fps:
 
@@ -95,7 +97,8 @@ What the owner measured against the GC4633 file, same scene, 15 fps:
 | Day, mean saturation | 68 | 109 | 97, another day |
 | Day, blown out | 7.6% | 5.0% | 9.2%, another day |
 
-And the night's exposure limit, both after a start in daylight, at 13.3 fps:
+And the night's exposure limit, both after a start in daylight, at 13.3 fps
+(measured with 2995, before it was cut to what fits the frame):
 
 | | 1495 lines | 2995 lines |
 |---|---|---|
