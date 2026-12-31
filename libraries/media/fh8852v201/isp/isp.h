@@ -79,6 +79,7 @@ struct isp_sensor {
 	unsigned int min_lines, max_lines;
 	unsigned int max_gain;		/* Q6 */
 	unsigned int black;		/* 12 bits */
+	unsigned int delay;		/* pictures until an exposure shows */
 };
 
 struct isp {
@@ -108,6 +109,7 @@ struct isp {
 	AWB_DEFAULT_CFG awb_cfg;
 	uint32_t awb_mean[3];
 	struct isp_tuning tuning;
+	bool sc2336;			/* the filters have settings for it */
 };
 
 void regs_init(struct isp *isp);

@@ -89,6 +89,8 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 	ae.frame_lines = s->frame_lines;
 	ae.line_time_ns = s->line_ns;
 	ae.min_lines = s->min_lines;
+	ae.exposure_delay = s->delay;
+	ae.gain_delay = s->delay;
 	ae_controller_init(&isp->ae, &ae);
 	isp->ae.exposure = (struct ae_control_range){
 		s->min_lines, s->max_lines, 1 };

@@ -161,6 +161,12 @@ EXPORT FH_SINT32 API_ISP_SensorKick(FH_VOID)
 	return ret;
 }
 
+static bool is_sc2336(void)
+{
+	return sensor.cb && sensor.cb->name &&
+	       !strncmp(sensor.cb->name, "sc2336", 6);
+}
+
 static int read_sensor(void)
 {
 	Sensor_AE_Default_S ae;
@@ -186,6 +192,9 @@ static int read_sensor(void)
 	sensor.min_lines = ae.minIntt ? ae.minIntt : 1;
 	sensor.max_lines = ae.maxIntt ? ae.maxIntt : sensor.frame_lines - 8;
 	sensor.max_gain = ae.maxAGain > 64 ? ae.maxAGain : 8 * 64;
+	isp.sc2336 = is_sc2336();
+	/* Seen with an SC2336 at 25 pictures a second; with 3 its gain swings */
+	sensor.delay = isp.sc2336 ? 2 : 3;
 	sensor.black = 256;
 	data = calloc(2, sizeof(*data));
 	if (data && sensor.cb->common_if &&
