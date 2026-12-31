@@ -273,6 +273,14 @@ static struct isp_block_cfg *block_cfg(void)
 		memset(&blocks, 0, sizeof(blocks));
 		noise_default(&blocks);
 		blocks_default(&blocks);
+		/* Seen on a camera; without them its pictures are soft */
+		if (is_sc2336()) {
+			blocks.nr2d.bNR2DEn = 1;
+			blocks.ynr.bYnrEn = 1;
+			blocks.cnr.bCnrEn = 1;
+			blocks.dpc.bDpcEn = 1;
+			blocks.apc.bApcEn = 1;
+		}
 		blocks_ready = true;
 	}
 	return &blocks;
