@@ -157,12 +157,13 @@ with these changes measured on that camera.
 - **3D noise reduction** (`0x334`, 12 nibbles, and `0x33c`, 12 bytes, both one
   per gain step; by their place in the file, `u08CoefIdxMap` and `u08MtStrMap`
   of `ISP_NR3D_CFG`). In `mis4001_mipi_attr.hex` the index is 1 at the first
-  three steps, as in OVOS05, and 0 above. The strength is `40 30 18` at the
-  first three steps, raised from OVOS05's `0b 0a 0a`, and OVOS05's above. A
-  higher strength left a weaker trail behind a hand moving in daylight, judged
-  by eye at 1x gain; this combination has not been checked in the dark. The
-  night file keeps the earlier values, index 0 and the strength halved, which
-  left a clear trail in daylight.
+  three steps, as in OVOS05, and 0 above. The strength is `10 10 10` at the
+  first three steps, where OVOS05 has `0b 0a 0a`, and OVOS05's above. A higher
+  value filters less. In daylight at 1x gain, `0b` left a clear trail behind a
+  moving hand and `10` a faint one, while `40` flickered as much as no filter.
+  In a dark room, under the infrared lamp and under a room lamp (2.4x to 4.1x
+  gain), `10` left no visible trail. The night file keeps the earlier values,
+  index 0 and the strength halved, which left a clear trail in daylight.
 
 ### JX-K05 (`fh8852v100/soi_jxk05`)
 
