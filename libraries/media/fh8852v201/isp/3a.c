@@ -74,6 +74,15 @@ static void read_exposure(struct isp *isp, const struct isp_sensor *s)
 	ae->current_analog_gain = clamp_u32(now.currAGain, 64, s->max_gain);
 }
 
+/*
+ * B/G and R/G of a grey surface for an SC2336, warm to cool, from the vendor's
+ * calibration. Its program gives red and blue about 1/15 more than that.
+ */
+static const int32_t sc2336_locus[AWB_LOCUS_POINTS][2] = {
+	{ 1420, 3342 }, { 1775, 2732 }, { 2363, 2203 }, { 3476, 1816 },
+};
+#define SC2336_WARMTH	273
+
 /* A picture that comes back from a pause keeps its gains */
 void three_a_init(struct isp *isp, const struct isp_sensor *s)
 {
@@ -89,6 +98,8 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 	ae.frame_lines = s->frame_lines;
 	ae.line_time_ns = s->line_ns;
 	ae.min_lines = s->min_lines;
+	ae.exposure_delay = s->delay;
+	ae.gain_delay = s->delay;
 	ae_controller_init(&isp->ae, &ae);
 	isp->ae.exposure = (struct ae_control_range){
 		s->min_lines, s->max_lines, 1 };
@@ -103,6 +114,11 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 		return;
 	awb_controller_set_defaults(&awb);
 	awb.mode = AWB_MODE_GRAY_WORLD;
+	if (isp->sc2336) {
+		awb.mode = AWB_MODE_WHITE_POINT;
+		awb.locus = sc2336_locus;
+		awb.warmth = SC2336_WARMTH;
+	}
 	awb_controller_init(&isp->awb, &awb);
 	awb_controller_sync(&isp->awb);
 	for (i = 0; i < 3; i++)

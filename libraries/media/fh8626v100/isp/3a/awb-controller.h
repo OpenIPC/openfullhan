@@ -23,6 +23,8 @@ extern const int32_t awb_locus_q12[AWB_LOCUS_POINTS][2];
 struct awb_config {
 	awb_mode_t mode;
 	uint16_t min_gain, max_gain;
+	const int32_t (*locus)[2];	/* AWB_LOCUS_POINTS, Q12 */
+	uint16_t warmth;		/* Q8, on red and blue over green */
 };
 
 struct awb_controller {

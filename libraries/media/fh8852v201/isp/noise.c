@@ -165,6 +165,11 @@ void noise_update(struct isp *isp, const struct isp_block_cfg *config,
 		       sizeof(n->ynr.threshold));
 		memcpy(n->ynr.strength, t->ynr.strength,
 		       sizeof(n->ynr.strength));
+		if (isp->sc2336) {
+			n->ynr.threshold[0] = 24;
+			n->ynr.threshold[1] = n->ynr.threshold[2] = 12;
+			n->ynr.strength[1] = n->ynr.strength[2] = 0;
+		}
 	}
 	if (spatial && (every || cnr->bCnrEn)) {
 		bool map = cnr->bGainMappingEn;
@@ -198,6 +203,14 @@ static void set_curve(struct isp *isp, unsigned int index)
 		p[i] = lroundf(1023 / (1 + expf(curves[index].slope *
 						(curves[index].middle - i))));
 	p[NR3D_CURVE_POINTS - 1] = 1023;
+	/*
+	 * With less than this of the present picture in it the noise does not
+	 * average out: what is left of a difference rounds to nothing, and the
+	 * noise of some old picture stays. 50 is too little, 120 filters less.
+	 */
+	for (i = 0; isp->sc2336 && i < NR3D_CURVE_POINTS; i++)
+		if (p[i] < 80)
+			p[i] = 80;
 	for (i = 0; i < NR3D_CURVE_POINTS; i += 3)
 		wr(isp, NR3D_CURVE(i / 3), p[i] | p[i + 1] << 10 |
 					   p[i + 2] << 20);
@@ -317,6 +330,12 @@ static void set_ynr(struct isp *isp)
 	static const uint16_t weight[YNR_POINTS] = {
 		96, 96, 80, 80, 64, 64, 48, 48, 32, 32, 16, 16, 5, 5, 5, 5,
 	};
+	/* As the vendor's program has it at a gain of about 2 */
+	static const uint16_t weight_sc2336[YNR_POINTS] = {
+		864, 864, 864, 864, 720, 720, 720, 720,
+		576, 576, 576, 576, 576, 576, 576, 576,
+	};
+	const uint16_t *w = isp->sc2336 ? weight_sc2336 : weight;
 	const struct isp_noise *n = &isp->look.noise;
 	unsigned int band, i;
 
@@ -328,8 +347,8 @@ static void set_ynr(struct isp *isp)
 
 		for (i = 0; i < YNR_POINTS; i += 2)
 			wr(isp, YNR_STRENGTH(band) + 2 * i,
-			   min_u32(weight[i] * s >> 6, 0x3ff) |
-			   min_u32(weight[i + 1] * s >> 6, 0x3ff) << 16);
+			   min_u32(w[i] * s >> 6, 0x3ff) |
+			   min_u32(w[i + 1] * s >> 6, 0x3ff) << 16);
 	}
 }
 
@@ -361,7 +380,7 @@ void noise_init(struct isp *isp)
 
 	if (isp->filters & FH_ISP_NR_TEMPORAL) {
 		set_grid(isp);
-		wr(isp, NR3D_MOTION, 0xc8081a0a);
+		wr(isp, NR3D_MOTION, isp->sc2336 ? 0x80080906 : 0xc8081a0a);
 		wr(isp, NR3D_WEIGHT(0), 0x3523120a);
 		wr(isp, NR3D_WEIGHT(1), 0x9b5e9b5b);
 		wr(isp, NR3D_WEIGHT(2), 0xff);

@@ -33,6 +33,7 @@
 #define APC_PATH(p, n)		(0xc30 + (p) * 0x20 + (n) * 4)
 #define APC_PATH_WORDS		8
 #define APC_LIMIT_WORD		6
+#define APC_MORE(n)		(0xc70 + (n) * 4)
 
 #define TONE_FIRST		0x594
 #define TONE_DETAIL		0x5f0
@@ -102,6 +103,13 @@ void blocks_update(struct isp *isp, const struct isp_block_cfg *cfg,
 		b->apc.gain[i] = isp->target & FH_ISP_SHARPENING ?
 				 t->apc.gain[i] : 0;
 		b->apc.limit[i] = t->apc.strength[i];
+	}
+	/* More gain than the FH8626V100's and lower limits: crisp, less grain */
+	if (isp->sc2336) {
+		b->apc.gain[0] = b->apc.gain[0] * 12 / 7;
+		b->apc.gain[1] = b->apc.gain[1] * 20 / 8;
+		b->apc.limit[0] = b->apc.limit[0] * 17 / 32;
+		b->apc.limit[1] = b->apc.limit[1] * 15 / 32;
 	}
 
 	for (i = 0; i < 4; i++)
@@ -181,11 +189,22 @@ static void init_apc(struct isp *isp)
 		{ 0x01000404, 0x7f7f7e7e, 0x0000007f, 0x04000000,
 		  0x0a140204, 0x0a141325, 0x1325, 0x03ff0000 },
 	};
+	/* The vendor's program's for this sensor */
+	static const uint32_t path_sc2336[2][APC_PATH_WORDS] = {
+		{ 0x0100080b, 0x007f7d7d, 0, 0x04000000,
+		  0x15140403, 0x15142625, 0x2625, 0x03ff0000 },
+		{ 0x00410408, 0x7d040303, 0x7f7e7e7d, 0x05000000,
+		  0x060b0101, 0x040d060b, 0x040d, 0x03ff0000 },
+	};
+	static const uint32_t more_sc2336[] = { 0x00060501, 5, 0x7eff };
 	unsigned int p, i;
 
 	for (p = 0; p < 2; p++)
 		for (i = 0; i < APC_PATH_WORDS; i++)
-			wr(isp, APC_PATH(p, i), path[p][i]);
+			wr(isp, APC_PATH(p, i), isp->sc2336 ?
+			   path_sc2336[p][i] : path[p][i]);
+	for (i = 0; isp->sc2336 && i < 3; i++)
+		wr(isp, APC_MORE(i), more_sc2336[i]);
 }
 
 /* The tone mapping's only for a stopped image processor */

@@ -30,6 +30,7 @@ static ISP_CONTRAST_CFG contrast_cfg;
 static ISP_BRIGHTNESS_CFG brightness_cfg;
 static struct isp_block_cfg blocks;
 static bool blocks_ready;	/* with the defaults at least */
+static uint8_t blocks_set[sizeof(blocks)];	/* the bytes the caller set */
 static uint32_t refused;	/* FH_ISP_*: asked for, not there since the start */
 static CCM_TABLE ccm_table;
 static ISP_CCM_CFG ccm_hw;
@@ -126,6 +127,8 @@ EXPORT FH_SINT32 API_ISP_SensorRegCb(FH_UINT32 u32SensorId,
 	pthread_mutex_lock(&lock);
 	memset(&sensor, 0, sizeof(sensor));
 	sensor.cb = pstSensorFunc;
+	/* What was asked for before had no sensor's defaults */
+	blocks_ready = false;
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
@@ -161,6 +164,12 @@ EXPORT FH_SINT32 API_ISP_SensorKick(FH_VOID)
 	return ret;
 }
 
+static bool is_sc2336(void)
+{
+	return sensor.cb && sensor.cb->name &&
+	       !strncmp(sensor.cb->name, "sc2336", 6);
+}
+
 static int read_sensor(void)
 {
 	Sensor_AE_Default_S ae;
@@ -186,6 +195,9 @@ static int read_sensor(void)
 	sensor.min_lines = ae.minIntt ? ae.minIntt : 1;
 	sensor.max_lines = ae.maxIntt ? ae.maxIntt : sensor.frame_lines - 8;
 	sensor.max_gain = ae.maxAGain > 64 ? ae.maxAGain : 8 * 64;
+	isp.sc2336 = is_sc2336();
+	/* Seen with an SC2336 at 25 pictures a second; with 3 its gain swings */
+	sensor.delay = isp.sc2336 ? 2 : 3;
 	sensor.black = 256;
 	data = calloc(2, sizeof(*data));
 	if (data && sensor.cb->common_if &&
@@ -258,12 +270,35 @@ static const FH_SINT16 *matrix(void)
 	return ccm_table.s16CcmTable[best];
 }
 
+/* One less than the others have: 0 at 2x, as the vendor's program has it */
+static const uint8_t sc2336_nr3d_curve[GAIN_NODES] = {
+	0, 0, 0, 1, 1, 2, 2, 3, 3, 3, 3, 3,
+};
+
+/* The defaults are the sensor's, and only where the caller has set nothing */
 static struct isp_block_cfg *block_cfg(void)
 {
 	if (!blocks_ready) {
-		memset(&blocks, 0, sizeof(blocks));
-		noise_default(&blocks);
-		blocks_default(&blocks);
+		struct isp_block_cfg c;
+		unsigned int i;
+
+		memset(&c, 0, sizeof(c));
+		noise_default(&c);
+		blocks_default(&c);
+		/* Seen on a camera; without them its pictures are soft */
+		if (is_sc2336()) {
+			memcpy(c.nr3d.u08CoefIdxMap, sc2336_nr3d_curve,
+			       sizeof(sc2336_nr3d_curve));
+			c.nr3d.u08CoeffMapIdx = sc2336_nr3d_curve[0];
+			c.nr2d.bNR2DEn = 1;
+			c.ynr.bYnrEn = 1;
+			c.cnr.bCnrEn = 1;
+			c.dpc.bDpcEn = 1;
+			c.apc.bApcEn = 1;
+		}
+		for (i = 0; i < sizeof(c); i++)
+			if (!blocks_set[i])
+				((uint8_t *)&blocks)[i] = ((uint8_t *)&c)[i];
 		blocks_ready = true;
 	}
 	return &blocks;
@@ -287,6 +322,21 @@ static uint32_t blocks_wanted(void)
 	return f;
 }
 
+/*
+ * What the vendor's program runs an SC2336 with, in a room with white lamps:
+ * read from the registers. The chroma gain is by eye, the vendor's is 360.
+ */
+static const int16_t sc2336_ccm[9] = {
+	474, -29, 52, -56, 580, -10, 20, -96, 589,
+};
+#define SC2336_CONTRAST		74
+#define SC2336_CHROMA		280
+
+static unsigned int default_contrast(void)
+{
+	return is_sc2336() ? SC2336_CONTRAST : 64;
+}
+
 /* The tuning's values, and what the caller has set in place of them */
 static void set_look(void)
 {
@@ -301,6 +351,7 @@ static void set_look(void)
 	blocks_update(&isp, block_cfg(), gain);
 
 	l->sat = t->sat;
+	l->chroma = is_sc2336() ? SC2336_CHROMA : 128;
 	if (sat_set)
 		l->sat = sat_cfg.bGainMappingEn ?
 			 by_gain(sat_cfg.u08SatMap[node],
@@ -322,7 +373,7 @@ static void set_look(void)
 		}
 	}
 
-	l->contrast = 64;
+	l->contrast = default_contrast();
 	if (contrast_set)
 		l->contrast = contrast_cfg.bGainMappingEn ?
 			      by_gain(contrast_cfg.u08CrtMap[node],
@@ -341,7 +392,7 @@ static void set_look(void)
 	} else {
 		memset(l->ccm, 0, sizeof(l->ccm));
 		for (i = 0; i < 9; i++)
-			l->ccm[i] = t->ccm[i];
+			l->ccm[i] = is_sc2336() ? sc2336_ccm[i] : t->ccm[i];
 	}
 }
 
@@ -438,6 +489,7 @@ EXPORT FH_SINT32 API_ISP_Exit(FH_VOID)
 		sensor.cb->deinit();
 	sat_set = blc_set = contrast_set = brightness_set = false;
 	ccm_set = ccm_hw_set = blocks_ready = false;
+	memset(blocks_set, 0, sizeof(blocks_set));
 	mirrored = flipped = false;
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -722,8 +774,9 @@ EXPORT FH_SINT32 API_ISP_GetContrastCfg(ISP_CONTRAST_CFG *pstContrastCfg)
 	} else {
 		memset(pstContrastCfg, 0, sizeof(*pstContrastCfg));
 		pstContrastCfg->bYcEn = FH_TRUE;
-		pstContrastCfg->u08Crt = 64;
-		memset(pstContrastCfg->u08CrtMap, 64, GAIN_NODES);
+		pstContrastCfg->u08Crt = default_contrast();
+		memset(pstContrastCfg->u08CrtMap, default_contrast(),
+		       GAIN_NODES);
 	}
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -848,6 +901,9 @@ static FH_SINT32 set_block(uint32_t which, void *cfg, const void *from,
 	ret = blocks_changed(which);
 	if (ret && isp.running)
 		blocks = old;
+	else
+		memset(blocks_set + ((uint8_t *)cfg - (uint8_t *)&blocks), 1,
+		       size);
 	pthread_mutex_unlock(&lock);
 	return ret ? FH_ERR_MEMSIZE_UNDERFLOW : 0;
 }
