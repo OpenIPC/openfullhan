@@ -296,6 +296,21 @@ static uint32_t blocks_wanted(void)
 	return f;
 }
 
+/*
+ * What the vendor's program runs an SC2336 with, in a room with white lamps:
+ * read from the registers. The chroma gain is by eye, the vendor's is 360.
+ */
+static const int16_t sc2336_ccm[9] = {
+	474, -29, 52, -56, 580, -10, 20, -96, 589,
+};
+#define SC2336_CONTRAST		74
+#define SC2336_CHROMA		280
+
+static unsigned int default_contrast(void)
+{
+	return is_sc2336() ? SC2336_CONTRAST : 64;
+}
+
 /* The tuning's values, and what the caller has set in place of them */
 static void set_look(void)
 {
@@ -310,6 +325,7 @@ static void set_look(void)
 	blocks_update(&isp, block_cfg(), gain);
 
 	l->sat = t->sat;
+	l->chroma = is_sc2336() ? SC2336_CHROMA : 128;
 	if (sat_set)
 		l->sat = sat_cfg.bGainMappingEn ?
 			 by_gain(sat_cfg.u08SatMap[node],
@@ -331,7 +347,7 @@ static void set_look(void)
 		}
 	}
 
-	l->contrast = 64;
+	l->contrast = default_contrast();
 	if (contrast_set)
 		l->contrast = contrast_cfg.bGainMappingEn ?
 			      by_gain(contrast_cfg.u08CrtMap[node],
@@ -350,7 +366,7 @@ static void set_look(void)
 	} else {
 		memset(l->ccm, 0, sizeof(l->ccm));
 		for (i = 0; i < 9; i++)
-			l->ccm[i] = t->ccm[i];
+			l->ccm[i] = is_sc2336() ? sc2336_ccm[i] : t->ccm[i];
 	}
 }
 
@@ -731,8 +747,9 @@ EXPORT FH_SINT32 API_ISP_GetContrastCfg(ISP_CONTRAST_CFG *pstContrastCfg)
 	} else {
 		memset(pstContrastCfg, 0, sizeof(*pstContrastCfg));
 		pstContrastCfg->bYcEn = FH_TRUE;
-		pstContrastCfg->u08Crt = 64;
-		memset(pstContrastCfg->u08CrtMap, 64, GAIN_NODES);
+		pstContrastCfg->u08Crt = default_contrast();
+		memset(pstContrastCfg->u08CrtMap, default_contrast(),
+		       GAIN_NODES);
 	}
 	pthread_mutex_unlock(&lock);
 	return 0;

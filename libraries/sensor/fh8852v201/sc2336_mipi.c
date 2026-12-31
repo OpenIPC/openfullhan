@@ -33,7 +33,7 @@ const struct sensor sensor = {
 	.rate = R_1300_1349,
 	/* The window moves with the picture */
 	.bayer = { BAYER_BGGR, BAYER_BGGR, BAYER_BGGR, BAYER_BGGR },
-	.black = 62,
+	.black = 64,
 	.min_intt = 1,
 	.margin = 10,
 	.max_lines = SC2336_MAX_LINES,

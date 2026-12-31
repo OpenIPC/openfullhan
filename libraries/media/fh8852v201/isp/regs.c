@@ -27,6 +27,8 @@
 #define RGB_TO_YUV		0xa60	/* Q10, two a register */
 #define YC_ADJUST		0xe00
 #define YC_ADJUST_MASK		0x00ff03ff
+#define CHROMA_GAIN		0xe08	/* Q7 */
+#define CHROMA_GAIN_MASK	0x3ff
 
 /* The physical 2x2 site of the colours R, G, B and the second G */
 static const uint8_t bayer_slot[4][4] = {
@@ -105,6 +107,8 @@ void regs_apply(struct isp *isp, bool all)
 		update(isp, YC_ADJUST, YC_ADJUST_MASK,
 		       min_u32(l->contrast, 0x3ff) |
 		       (uint32_t)(l->brightness & 0xff) << 16);
+	if (all || l->chroma != old->chroma)
+		update(isp, CHROMA_GAIN, CHROMA_GAIN_MASK, l->chroma);
 	noise_apply(isp, all);
 	blocks_apply(isp, all ? ~0U : 0);
 	isp->applied = *l;

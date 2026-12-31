@@ -67,6 +67,7 @@ struct isp_look {
 	int16_t ccm[CCM_COEFFS];	/* Q9: three rows, three offsets */
 	unsigned int sat;		/* Q6 */
 	unsigned int contrast;		/* Q6 */
+	unsigned int chroma;		/* Q7, behind the saturation */
 	int brightness;
 	struct isp_noise noise;
 	struct isp_blocks blocks;
