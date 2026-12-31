@@ -24,12 +24,21 @@
 #define GAMMA			0x690
 #define GAMMA_POINTS		256
 #define CCM			0xa30
+#define RGB_TO_YUV		0xa60	/* Q10, two a register */
 #define YC_ADJUST		0xe00
 #define YC_ADJUST_MASK		0x00ff03ff
 
 /* The physical 2x2 site of the colours R, G, B and the second G */
 static const uint8_t bayer_slot[4][4] = {
 	{ 0, 1, 3, 2 }, { 1, 0, 2, 3 }, { 3, 2, 0, 1 }, { 2, 3, 1, 0 },
+};
+
+/*
+ * BT.601. After a reset the Cr row is 1.41 times this one, which turns the
+ * hues: orange red into crimson.
+ */
+static const uint32_t rgb_to_yuv[] = {
+	0x02590132, 0x0f680074, 0x01c00ed7, 0x0e8801c0, 0x00000fb7,
 };
 
 static void wr(struct isp *isp, unsigned int reg, uint32_t val)
@@ -112,6 +121,8 @@ void regs_init(struct isp *isp)
 		p[i] = lround(65535 * pow(i / (GAMMA_POINTS - 1.0), 1.7));
 	for (i = 0; i < GAMMA_POINTS; i += 2)
 		wr(isp, GAMMA + 2 * i, p[i] | p[i + 1] << 16);
+	for (i = 0; i < sizeof(rgb_to_yuv) / sizeof(rgb_to_yuv[0]); i++)
+		wr(isp, RGB_TO_YUV + 4 * i, rgb_to_yuv[i]);
 	noise_init(isp);
 	blocks_init(isp, ~0U);
 	regs_stats_slot(isp, 0);
