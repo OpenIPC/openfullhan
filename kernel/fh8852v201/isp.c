@@ -59,6 +59,7 @@
 #define ISP_INT_RUN		(ISP_INT_PICTURE_END | ISP_INT_PICTURE_START)
 #define ISP_INPUT		0x028
 #define ISP_INPUT_LINEAR	0x1200
+#define ISP_INPUT_GRID_STAT	BIT(15)		/* the means for exposure */
 #define ISP_BYPASS		0x02c
 #define ISP_BYPASS_NR3D		BIT(10)
 #define ISP_PIPE_CTRL		0x034
@@ -725,7 +726,7 @@ int fh_isp_prepare(struct fh_isp *isp, unsigned int width, unsigned int height)
 
 	writel(0, regs + ISP_INT_ENABLE);
 	fh_isp_size(isp, width, height);
-	writel(ISP_INPUT_LINEAR, regs + ISP_INPUT);
+	writel(ISP_INPUT_LINEAR | ISP_INPUT_GRID_STAT, regs + ISP_INPUT);
 
 	for (t = 0; t < 4; t++) {
 		u32 max = t < 3 ? 4095 : 1023;
