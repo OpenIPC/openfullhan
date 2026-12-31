@@ -136,8 +136,9 @@ with these changes measured on that camera.
   turned shadows green; checked on a ColorChecker shown on a monitor (dark
   greys neutral; 30 % goes magenta). In `mis4001_mipi_attr.hex` the first three
   steps are then 2000: at 1x gain 2074 left blacks short of red and 1870 turned
-  them magenta. The last four (256x and up) are lowered by 10 %, against a teal
-  tint at dusk.
+  them magenta. The last four (256x and up) are lowered by 10 %. That was done
+  against a teal tint at dusk with an earlier version of the matrices and gamma
+  below, and has not been checked at dusk with these.
 - **Colour matrices** (`0x238`, 4 x 24 bytes, 3x3 int13 with rows summing to
   512): in `mis4001_mipi_attr.hex`, `[[612, -126, 26], [-89, 721, -120], [5,
   -56, 563]]`, fitted to a second camera looking at the same scene in daylight.
@@ -162,8 +163,14 @@ with these changes measured on that camera.
   value filters less. In daylight at 1x gain, `0b` left a clear trail behind a
   moving hand and `10` a faint one, while `40` flickered as much as no filter.
   In a dark room, under the infrared lamp and under a room lamp (2.4x to 4.1x
-  gain), `10` left no visible trail. The night file keeps the earlier values,
-  index 0 and the strength halved, which left a clear trail in daylight.
+  gain), `10` left no visible trail, but neither did `40 30 18`, which filtered
+  about the same there: the choice of `10` rests on the daylight test. The night
+  file keeps the earlier values, index 0 and the strength halved, which left a
+  clear trail in daylight.
+
+The FH8852V200 streamer does not load `mis4001_mipi_night_attr.hex`. It uses
+`mis4001_mipi_attr.hex` at night too, so the older values the night file keeps,
+the trail included, are not what a camera shows at night.
 
 ### JX-K05 (`fh8852v100/soi_jxk05`)
 
