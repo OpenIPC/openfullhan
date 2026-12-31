@@ -43,6 +43,7 @@
 #define YNR_MODE		0xaac
 #define YNR_THRESHOLD0		0xab0
 #define YNR_THRESHOLD12		0xab4
+#define YNR_THRESHOLD_OFF	16		/* as behind a reset */
 #define YNR_MOTION		0xab8
 #define YNR_STRENGTH(b)		(0xac8 + (b) * 0x20)
 
@@ -145,6 +146,9 @@ void noise_update(struct isp *isp, const struct isp_block_cfg *config,
 	/* A filter that is off has what there is behind a reset */
 	n->nr2d = 0;
 	memset(&n->ynr, 0, sizeof(n->ynr));
+	/* With thresholds of 0 it blurs the most, with no strength as well */
+	for (s = 0; s < 3; s++)
+		n->ynr.threshold[s] = YNR_THRESHOLD_OFF;
 	memset(&n->cnr, 0, sizeof(n->cnr));
 	if (spatial && (every || config->nr2d.bNR2DEn)) {
 		s = config->nr2d.bGainMappingEn ?
