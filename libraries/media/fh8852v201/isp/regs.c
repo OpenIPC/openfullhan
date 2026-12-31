@@ -155,8 +155,8 @@ void regs_stats_slot(struct isp *isp, unsigned int slot)
 
 /*
  * Each site has 4 KiB of cells: the sum, the count, the maximum, the minimum.
- * The controllers expect the digital gain in them, which is in the white
- * balance here.
+ * They are of 10-bit samples, the controllers expect 12 bits. They expect the
+ * digital gain in them as well, which is in the white balance here.
  */
 void regs_read_grid(struct isp *isp, unsigned int slot, unsigned int dgain)
 {
@@ -173,8 +173,8 @@ void regs_read_grid(struct isp *isp, unsigned int slot, unsigned int dgain)
 				bayer_slot[isp->applied.bayer][c] * 0x400;
 			uint32_t count = cell[1], top = cell[2];
 
-			mean[c] = count ? min_u32(((uint64_t)cell[0] * dgain /
-						   4) / count,
+			mean[c] = count ? min_u32((uint64_t)cell[0] * dgain /
+						  count,
 						  GRID_MEAN_MAX) : 0;
 			if (top > max)
 				max = top;
@@ -182,7 +182,7 @@ void regs_read_grid(struct isp *isp, unsigned int slot, unsigned int dgain)
 		grid->r[i] = mean[0];
 		grid->g[i] = (mean[1] + mean[3]) / 2;
 		grid->b[i] = mean[2];
-		grid->max[i] = min_u32(max * dgain / 64, GRID_MEAN_MAX);
+		grid->max[i] = min_u32(max * dgain / 16, GRID_MEAN_MAX);
 	}
 	grid->motion_valid = false;
 }
