@@ -215,6 +215,24 @@ static int fh_enc_prepare(struct fh_enc *enc, struct fh_enc_ctx *ctx)
 	return fh_arc_call(enc->arc, ARC_VEU_TABLE, table, sizeof(table));
 }
 
+/*
+ * The engine leaves the first 16 bytes of a slice to the driver: the start
+ * code and the NAL header end them. The job says what the slice is.
+ */
+static void fh_enc_nal(u8 *slice, u32 nal, bool h265)
+{
+	u8 *p = slice + VEU_NAL_OFFSET(h265);
+
+	memset(slice, 0, 16);
+	p[3] = 1;
+	if (h265) {
+		p[4] = (nal & 0x3f) << 1;
+		p[5] = 1;
+	} else {
+		p[4] = (nal >> 8 & 0x3) << 5 | (nal & 0x1f);
+	}
+}
+
 static int fh_enc_run(struct fh_enc *enc, struct fh_enc_ctx *ctx,
 		      struct fh_veu_frame *frame)
 {
@@ -252,6 +270,9 @@ static int fh_enc_run(struct fh_enc *enc, struct fh_enc_ctx *ctx,
 	    READ_ONCE(job[VEU_JOB_OVERFLOW / 4]) || !units || units > room) {
 		ret = -ENOSPC;
 	} else {
+		fh_enc_nal(ctx->stream->cpu + header,
+			   READ_ONCE(job[VEU_JOB_NAL / 4]), p->h265);
+		wmb();
 		frame->offset = header + VEU_NAL_OFFSET(p->h265);
 		frame->bytes = units * 16 - VEU_NAL_OFFSET(p->h265) -
 			       (READ_ONCE(job[VEU_JOB_PADDING / 4]) & 0xf);

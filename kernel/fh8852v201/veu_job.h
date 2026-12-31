@@ -14,6 +14,7 @@
 #define VEU_JOB_UNITS		0x260
 #define VEU_JOB_OVERFLOW	0x264
 #define VEU_JOB_PADDING		0x27c
+#define VEU_JOB_NAL		0x2f4
 
 /* The reference ring is this much higher than the picture */
 #define VEU_RING_LEAD		8
