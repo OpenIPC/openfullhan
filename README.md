@@ -162,17 +162,46 @@ in these places:
 
 The tuning files came from the F1602-D2 builder profile, where they were made:
 the SDK's OVOS05 tuning (the stock MIS4001 tuning could not be recovered),
-with three changes measured on that camera.
+with these changes measured on that camera.
 
-- **Black level** (`0x2bc`, 12 x u16): scaled to 50 %. The OVOS05 values are
-  about 2x too high for this sensor and turned shadows green; checked on a
-  ColorChecker shown on a monitor (dark greys neutral; 30 % goes magenta).
+- **Black level** (`0x2bc`, 12 x u16, one per gain step from 1x to 2048x):
+  scaled to 50 %. The OVOS05 values are about 2x too high for this sensor and
+  turned shadows green; checked on a ColorChecker shown on a monitor (dark
+  greys neutral; 30 % goes magenta). In `mis4001_mipi_attr.hex` the first three
+  steps are then 2000: at 1x gain 2074 left blacks short of red and 1870 turned
+  them magenta. The other steps are the scaled values.
 - **Colour matrices** (`0x238`, 4 x 24 bytes, 3x3 int13 with rows summing to
-  512): a gentle fitted matrix, `[[561, -76, 27], [-178, 721, -31], [-8, -26,
-  546]]`.
-- **3D noise reduction:** the coefficient-index nibbles at `0x334` set to 0
-  and the strength curve at `0x33c` halved, which removes the ghosting trails
-  behind dark objects moving against a dark background.
+  512): in `mis4001_mipi_attr.hex`, `[[612, -126, 26], [-89, 721, -120], [5,
+  -56, 563]]`, fitted to a second camera looking at the same scene in daylight.
+  The night file keeps the earlier `[[561, -76, 27], [-178, 721, -31], [-8,
+  -26, 546]]`, under which blue leaned cyan.
+- **Saturation by brightness** (`0x65c`, 128 bytes, indexed by about half the
+  8-bit luma, and `0x650`, 12 bytes, its weight per gain step; by their place in
+  the file, `u08Gain` and `u08GainWeightMap` of `ISP_SAT_CFG`). In
+  `mis4001_mipi_attr.hex` the first 18 entries are scaled by 0.4, rising to 1 at
+  entry 20, against a blue tint in blacks. The weight is 255 at the first three
+  steps; at OVOS05's 128 the table hardly acted. Ending the ramp higher dulled
+  dark reds.
+- **Gamma** (`0x828`, 160 x u16, 10-bit output; the input steps look like 64 of
+  1, 48 of 4 and 48 of 16), in `mis4001_mipi_attr.hex`: deeper blacks and lower
+  mid-tones, a little more at the very top. The similar tables at `0x6e8`,
+  `0x968` and `0xaa8` changed nothing visible when scaled and are left alone.
+- **3D noise reduction** (`0x334`, 12 nibbles, and `0x33c`, 12 bytes, both one
+  per gain step; by their place in the file, `u08CoefIdxMap` and `u08MtStrMap`
+  of `ISP_NR3D_CFG`). In `mis4001_mipi_attr.hex` the index is 1 at the first
+  three steps, as in OVOS05, and 0 above. The strength is `10 10 10` at the
+  first three steps, where OVOS05 has `0b 0a 0a`, and OVOS05's above. A higher
+  value filters less. In daylight at 1x gain, `0b` left a clear trail behind a
+  moving hand and `10` a faint one, while `40` flickered as much as no filter.
+  In a dark room, under the infrared lamp and under a room lamp (2.4x to 4.1x
+  gain), `10` left no visible trail, but neither did `40 30 18`, which filtered
+  about the same there: the choice of `10` rests on the daylight test. The night
+  file keeps the earlier values, index 0 and the strength halved, which left a
+  clear trail in daylight.
+
+The FH8852V200 streamer does not load `mis4001_mipi_night_attr.hex`. It uses
+`mis4001_mipi_attr.hex` at night too, so the older values the night file keeps,
+the trail included, are not what a camera shows at night.
 
 ### JX-K05 (`fh8852v100/soi_jxk05`)
 
