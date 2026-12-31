@@ -15,6 +15,8 @@
 #define KIB(addr)		((addr) >> 10)
 
 #define VEU_SRAM_CTU		0xe70470bc
+/* The picture is in lines, not in blocks of 16x16 */
+#define VEU_INPUT_SCAN		(1 << 4)
 #define VEU_QP_MAX		51
 /* From here on H.265's P pictures use the lambdas of its I pictures */
 #define VEU_QP_FLAT		40
@@ -224,6 +226,7 @@ void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p)
 	F(0x0b4) = 0x76543210;
 	for (i = 0x0bc; i < 0x0cc; i += 4)
 		F(i) = 0x20202020;
+	F(0x100) = VEU_INPUT_SCAN;
 	F(0x114) = 0x00010241;
 	F(0x118) = 0x02004008;
 	F(0x11c) = 0x0400c028;
