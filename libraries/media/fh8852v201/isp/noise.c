@@ -136,8 +136,6 @@ void noise_update(struct isp *isp, const struct isp_block_cfg *config,
 		n->nr3d.curve = at_gain(cfg->u08CoefIdxMap, gain);
 		s = at_gain(cfg->u08MtStrMap, gain);
 	}
-	if (isp->sc2336 && n->nr3d.curve)
-		n->nr3d.curve--;
 	n->nr3d.curve = min_u32(n->nr3d.curve, NR3D_CURVES - 1);
 	n->nr3d.ratio = min_u32(cfg->u08RefCoeffRatio * 2, 31);
 	n->nr3d.dc = cfg->u08Dc;

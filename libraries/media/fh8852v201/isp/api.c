@@ -267,6 +267,11 @@ static const FH_SINT16 *matrix(void)
 	return ccm_table.s16CcmTable[best];
 }
 
+/* One less than the others have: 0 at 2x, as the vendor's program has it */
+static const uint8_t sc2336_nr3d_curve[GAIN_NODES] = {
+	0, 0, 0, 1, 1, 2, 2, 3, 3, 3, 3, 3,
+};
+
 static struct isp_block_cfg *block_cfg(void)
 {
 	if (!blocks_ready) {
@@ -275,6 +280,9 @@ static struct isp_block_cfg *block_cfg(void)
 		blocks_default(&blocks);
 		/* Seen on a camera; without them its pictures are soft */
 		if (is_sc2336()) {
+			memcpy(blocks.nr3d.u08CoefIdxMap, sc2336_nr3d_curve,
+			       sizeof(sc2336_nr3d_curve));
+			blocks.nr3d.u08CoeffMapIdx = sc2336_nr3d_curve[0];
 			blocks.nr2d.bNR2DEn = 1;
 			blocks.ynr.bYnrEn = 1;
 			blocks.cnr.bCnrEn = 1;
