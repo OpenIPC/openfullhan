@@ -68,7 +68,7 @@ tried and measured by a PB1 owner (OpenIPC/firmware#3418):
 | `gc4653_mipi_night_attr.hex` | a grey night, under the IR lamp | `92c3fecd455f02815d61e0ac63e5c9e5` |
 | `gc4653_mipi_whitelight_attr.hex` | a night in colour, under the white lamp | `6ff3af76baade04d04f22468942eb902` |
 
-Each has the same two changes, the owner's:
+Each has these changes, the owner's:
 
 - the first four bytes are `00 00 01 00`, the version `libisp` V1.2.0 expects;
 - `0x2c`-`0x87`, the exposure record and the start of white balance's, come
@@ -78,7 +78,13 @@ Each has the same two changes, the owner's:
   `0x00`, not GC4633's `0x02`: bit 1 there tells `libispcore` that the sensor
   applies white balance itself, through the driver's `get_awb_gain`. The GC4653
   driver does not, so the ISP is left with zero gains and the white-balance
-  loop divides by zero (SIGFPE in `SetWbGain`).
+  loop divides by zero (SIGFPE in `SetWbGain`);
+- in the night and white lamp files the longest exposure, the 16-bit word at
+  `0x38`, is 2995 lines and not the GC4633 file's 1495. The driver starts at a
+  full frame and the AE leaves that alone in the dark, so with 1495 a camera
+  started in the dark ran at 2968 lines at 15 fps, and one started in daylight
+  stayed at 1495 all night. `libispcore` keeps it within one frame, so the frame
+  rate does not drop. The day file keeps 1495.
 
 What the owner measured against the GC4633 file, same scene, 15 fps:
 
@@ -88,6 +94,15 @@ What the owner measured against the GC4633 file, same scene, 15 fps:
 | White lamp, noise in video | 20.2 | 6.1 | 5.8 |
 | Day, mean saturation | 68 | 109 | 97, another day |
 | Day, blown out | 7.6% | 5.0% | 9.2%, another day |
+
+And the night's exposure limit, both after a start in daylight, at 13.3 fps:
+
+| | 1495 lines | 2995 lines |
+|---|---|---|
+| IR lamp, total gain | 108x to 118x | 50x to 55x |
+| IR lamp, brightness / noise in video | 57 to 58 / 4.7 to 5.2 | 70 to 72 / 5.1 to 5.7 |
+| White lamp, total gain | 128x, the maximum | 79x to 114x |
+| White lamp, brightness / noise in video | 64 to 68 / 7.3 to 9.8 | 104 to 109 / 6.9 to 7.9 |
 
 The night and white lamp files are used only by a streamer that changes files at
 night; one that loads a tuning once uses the day file.
