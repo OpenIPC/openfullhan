@@ -30,6 +30,7 @@ static ISP_CONTRAST_CFG contrast_cfg;
 static ISP_BRIGHTNESS_CFG brightness_cfg;
 static struct isp_block_cfg blocks;
 static bool blocks_ready;	/* with the defaults at least */
+static uint8_t blocks_set[sizeof(blocks)];	/* the bytes the caller set */
 static uint32_t refused;	/* FH_ISP_*: asked for, not there since the start */
 static CCM_TABLE ccm_table;
 static ISP_CCM_CFG ccm_hw;
@@ -126,6 +127,8 @@ EXPORT FH_SINT32 API_ISP_SensorRegCb(FH_UINT32 u32SensorId,
 	pthread_mutex_lock(&lock);
 	memset(&sensor, 0, sizeof(sensor));
 	sensor.cb = pstSensorFunc;
+	/* What was asked for before had no sensor's defaults */
+	blocks_ready = false;
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
@@ -272,23 +275,30 @@ static const uint8_t sc2336_nr3d_curve[GAIN_NODES] = {
 	0, 0, 0, 1, 1, 2, 2, 3, 3, 3, 3, 3,
 };
 
+/* The defaults are the sensor's, and only where the caller has set nothing */
 static struct isp_block_cfg *block_cfg(void)
 {
 	if (!blocks_ready) {
-		memset(&blocks, 0, sizeof(blocks));
-		noise_default(&blocks);
-		blocks_default(&blocks);
+		struct isp_block_cfg c;
+		unsigned int i;
+
+		memset(&c, 0, sizeof(c));
+		noise_default(&c);
+		blocks_default(&c);
 		/* Seen on a camera; without them its pictures are soft */
 		if (is_sc2336()) {
-			memcpy(blocks.nr3d.u08CoefIdxMap, sc2336_nr3d_curve,
+			memcpy(c.nr3d.u08CoefIdxMap, sc2336_nr3d_curve,
 			       sizeof(sc2336_nr3d_curve));
-			blocks.nr3d.u08CoeffMapIdx = sc2336_nr3d_curve[0];
-			blocks.nr2d.bNR2DEn = 1;
-			blocks.ynr.bYnrEn = 1;
-			blocks.cnr.bCnrEn = 1;
-			blocks.dpc.bDpcEn = 1;
-			blocks.apc.bApcEn = 1;
+			c.nr3d.u08CoeffMapIdx = sc2336_nr3d_curve[0];
+			c.nr2d.bNR2DEn = 1;
+			c.ynr.bYnrEn = 1;
+			c.cnr.bCnrEn = 1;
+			c.dpc.bDpcEn = 1;
+			c.apc.bApcEn = 1;
 		}
+		for (i = 0; i < sizeof(c); i++)
+			if (!blocks_set[i])
+				((uint8_t *)&blocks)[i] = ((uint8_t *)&c)[i];
 		blocks_ready = true;
 	}
 	return &blocks;
@@ -479,6 +489,7 @@ EXPORT FH_SINT32 API_ISP_Exit(FH_VOID)
 		sensor.cb->deinit();
 	sat_set = blc_set = contrast_set = brightness_set = false;
 	ccm_set = ccm_hw_set = blocks_ready = false;
+	memset(blocks_set, 0, sizeof(blocks_set));
 	mirrored = flipped = false;
 	pthread_mutex_unlock(&lock);
 	return 0;
@@ -890,6 +901,9 @@ static FH_SINT32 set_block(uint32_t which, void *cfg, const void *from,
 	ret = blocks_changed(which);
 	if (ret && isp.running)
 		blocks = old;
+	else
+		memset(blocks_set + ((uint8_t *)cfg - (uint8_t *)&blocks), 1,
+		       size);
 	pthread_mutex_unlock(&lock);
 	return ret ? FH_ERR_MEMSIZE_UNDERFLOW : 0;
 }
