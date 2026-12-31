@@ -136,6 +136,8 @@ void noise_update(struct isp *isp, const struct isp_block_cfg *config,
 		n->nr3d.curve = at_gain(cfg->u08CoefIdxMap, gain);
 		s = at_gain(cfg->u08MtStrMap, gain);
 	}
+	if (isp->sc2336 && n->nr3d.curve)
+		n->nr3d.curve--;
 	n->nr3d.curve = min_u32(n->nr3d.curve, NR3D_CURVES - 1);
 	n->nr3d.ratio = min_u32(cfg->u08RefCoeffRatio * 2, 31);
 	n->nr3d.dc = cfg->u08Dc;
@@ -198,6 +200,14 @@ static void set_curve(struct isp *isp, unsigned int index)
 		p[i] = lroundf(1023 / (1 + expf(curves[index].slope *
 						(curves[index].middle - i))));
 	p[NR3D_CURVE_POINTS - 1] = 1023;
+	/*
+	 * With less than this of the present picture in it the noise does not
+	 * average out: what is left of a difference rounds to nothing, and the
+	 * noise of some old picture stays. 50 is too little, 120 filters less.
+	 */
+	for (i = 0; isp->sc2336 && i < NR3D_CURVE_POINTS; i++)
+		if (p[i] < 80)
+			p[i] = 80;
 	for (i = 0; i < NR3D_CURVE_POINTS; i += 3)
 		wr(isp, NR3D_CURVE(i / 3), p[i] | p[i + 1] << 10 |
 					   p[i + 2] << 20);
@@ -361,7 +371,7 @@ void noise_init(struct isp *isp)
 
 	if (isp->filters & FH_ISP_NR_TEMPORAL) {
 		set_grid(isp);
-		wr(isp, NR3D_MOTION, 0xc8081a0a);
+		wr(isp, NR3D_MOTION, isp->sc2336 ? 0x80080906 : 0xc8081a0a);
 		wr(isp, NR3D_WEIGHT(0), 0x3523120a);
 		wr(isp, NR3D_WEIGHT(1), 0x9b5e9b5b);
 		wr(isp, NR3D_WEIGHT(2), 0xff);
