@@ -79,7 +79,9 @@ void blocks_default(struct isp_block_cfg *cfg)
 void blocks_update(struct isp *isp, const struct isp_block_cfg *cfg,
 		   unsigned int gain)
 {
-	static const uint8_t start[4] = { 0x80, 0x60, 0xe0, 0x80 };
+	static const uint8_t start_any[4] = { 0x80, 0x60, 0xe0, 0x80 };
+	static const uint8_t start_sc2336[4] = { 0xb4, 0x5a, 0x80, 0x80 };
+	const uint8_t *start = isp->sc2336 ? start_sc2336 : start_any;
 	const DYNAMIC_DPC_CFG *dpc = &cfg->dpc;
 	struct isp_blocks *b = &isp->look.blocks;
 	const struct isp_tuning *t = &isp->tuning;
@@ -162,12 +164,23 @@ static void init_tone(struct isp *isp)
 		0x00d689b1, 0x00000f1e, 0x000000c7, 0x80e06080,
 		0x04006480, 0x04006480, 0x00b40d9a,
 	};
+	static const struct {
+		uint16_t reg;
+		uint32_t val;
+	} run[] = {
+		{ 0x598, 0 }, { 0x59c, 0x00600600 }, { 0x5a0, 0x00c00600 },
+		{ 0x5a8, 0 }, { 0x5ec, 0xdc }, { 0x5f4, 0x04206480 },
+		{ 0x5f8, 0x04206480 }, { 0x5fc, 0x00800d48 },
+	};
 	uint32_t size = isp->regs[SIZE / 4];
 	unsigned int width = size & 0xfff, height = size >> 16 & 0xfff, i;
 	struct isp_grid x, y, l;
 
 	for (i = 0; i < sizeof(first) / sizeof(first[0]); i++)
 		wr(isp, TONE_FIRST + i * 4, first[i]);
+	/* What it runs an SC2336 with where that differs */
+	for (i = 0; isp->sc2336 && i < sizeof(run) / sizeof(run[0]); i++)
+		wr(isp, run[i].reg, run[i].val);
 	/* About 9 x 16 cells, and 8 levels: the driver's memory for them */
 	y = grid_of(height + 1, 8, height / 18 - 1);
 	x = grid_of(width + 1, 15, width / 18 - 1);
@@ -176,7 +189,7 @@ static void init_tone(struct isp *isp)
 	wr(isp, 0x618, 0x3523120a);
 	wr(isp, 0x61c, 0x9b5e9b5b);
 	wr(isp, 0x620, 0xff);
-	wr(isp, 0x664, 0x00202200);
+	wr(isp, 0x664, isp->sc2336 ? 0x00201fc0 : 0x00202200);
 	wr(isp, 0x668, 0);
 	wr(isp, 0x66c, 0x3f0);
 }

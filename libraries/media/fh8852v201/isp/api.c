@@ -295,6 +295,7 @@ static struct isp_block_cfg *block_cfg(void)
 			c.cnr.bCnrEn = 1;
 			c.dpc.bDpcEn = 1;
 			c.apc.bApcEn = 1;
+			c.ltm.bLtmEn = 1;
 		}
 		for (i = 0; i < sizeof(c); i++)
 			if (!blocks_set[i])
@@ -323,14 +324,15 @@ static uint32_t blocks_wanted(void)
 }
 
 /*
- * What the vendor's program runs an SC2336 with, in a room with white lamps:
- * read from the registers. The chroma gain is by eye, the vendor's is 360.
+ * What the vendor's program runs an SC2336 with, in a room with daylight: read
+ * from the registers. The chroma gains are by eye, the vendor's is 360.
  */
 static const int16_t sc2336_ccm[9] = {
-	474, -29, 52, -56, 580, -10, 20, -96, 589,
+	494, -45, 46, -44, 577, -20, 40, -95, 568,
 };
 #define SC2336_CONTRAST		74
 #define SC2336_CHROMA		280
+#define SC2336_CHROMA_TONE	320	/* with the tone mapping */
 
 static unsigned int default_contrast(void)
 {
@@ -351,7 +353,8 @@ static void set_look(void)
 	blocks_update(&isp, block_cfg(), gain);
 
 	l->sat = t->sat;
-	l->chroma = is_sc2336() ? SC2336_CHROMA : 128;
+	l->chroma = !is_sc2336() ? 128 : isp.filters & FH_ISP_TONE_MAPPING ?
+		    SC2336_CHROMA_TONE : SC2336_CHROMA;
 	if (sat_set)
 		l->sat = sat_cfg.bGainMappingEn ?
 			 by_gain(sat_cfg.u08SatMap[node],
@@ -621,8 +624,8 @@ EXPORT FH_SINT32 API_ISP_GetAeDefaultCfg(AE_DEFAULT_CFG *pstAeDefaultCfg)
 		cfg->stAeEnableCfg.bAscEn = FH_TRUE;
 		cfg->stAeEnableCfg.bAgcEn = FH_TRUE;
 		cfg->stAeAntiflickerCfg.u16Frequency = 50;
-		cfg->stAeLumaCfg.u08LumaRef = DEFAULT_AE_TARGET_LUMA / 16;
-		cfg->stAeLumaCfg.u08LumaRefHigh = DEFAULT_AE_TARGET_LUMA / 16;
+		cfg->stAeLumaCfg.u08LumaRef = three_a_luma(&isp) / 16;
+		cfg->stAeLumaCfg.u08LumaRefHigh = three_a_luma(&isp) / 16;
 		cfg->stAeLumaCfg.u08LumaRefLow =
 			DEFAULT_AE_LOW_LIGHT_TARGET / 16;
 		cfg->stAeRangeCfg.u16InttMin = sensor.line_ns / 1000 + 1;

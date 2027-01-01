@@ -76,12 +76,21 @@ static void read_exposure(struct isp *isp, const struct isp_sensor *s)
 
 /*
  * B/G and R/G of a grey surface for an SC2336, warm to cool, from the vendor's
- * calibration. Its program gives red and blue about 1/15 more than that.
+ * calibration. Its program gives red and blue a little more than that, which
+ * is from its gains in two rooms with daylight. In the sun its picture is much
+ * warmer than this one.
  */
 static const int32_t sc2336_locus[AWB_LOCUS_POINTS][2] = {
 	{ 1420, 3342 }, { 1775, 2732 }, { 2363, 2203 }, { 3476, 1816 },
 };
-#define SC2336_WARMTH	273
+#define SC2336_WARMTH	264
+#define SC2336_LUMA	1536
+
+/* The level of the automatic exposure while the caller has set none */
+unsigned int three_a_luma(const struct isp *isp)
+{
+	return isp->sc2336 ? SC2336_LUMA : DEFAULT_AE_TARGET_LUMA;
+}
 
 /* A picture that comes back from a pause keeps its gains */
 void three_a_init(struct isp *isp, const struct isp_sensor *s)
@@ -94,7 +103,7 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 	if (!isp->look.dgain)
 		isp->look.dgain = 64;
 
-	ae_controller_set_defaults(&ae, DEFAULT_AE_TARGET_LUMA);
+	ae_controller_set_defaults(&ae, three_a_luma(isp));
 	ae.frame_lines = s->frame_lines;
 	ae.line_time_ns = s->line_ns;
 	ae.min_lines = s->min_lines;
@@ -118,6 +127,7 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 		awb.mode = AWB_MODE_WHITE_POINT;
 		awb.locus = sc2336_locus;
 		awb.warmth = SC2336_WARMTH;
+		awb.flat = true;
 	}
 	awb_controller_init(&isp->awb, &awb);
 	awb_controller_sync(&isp->awb);
