@@ -166,8 +166,6 @@ static void veu_job_h265(u32 *f, const struct veu_picture *p)
 		F(0x3a4) = p->first ? 0x02ff1033 : 0x00ff1033;
 		F(0x3ac) = p->first ? 0 : 0x100;
 	} else {
-		if (p->qp >= VEU_QP_FLAT)
-			F(0x268) = 0x01cc0041;
 		F(0x144) = p->number;
 		F(0x148) = p->number - 1;
 		F(0x3a0) = p->number << 16 | 1;
@@ -212,9 +210,9 @@ void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p)
 	F(0x064) = 0x7f00;
 	F(0x074) = step * 0x01010100;
 	F(0x078) = step * 0x01010101;
-	/* The most and the least a block's QP may be: that of the picture */
-	F(0x07c) = 0x00016164 | p->qp << 26 | p->qp << 20;
-	F(0x080) = 0x00008020 | p->qp << 24 | p->qp << 16;
+	/* The most a block's QP may be is 51, the least 0 */
+	F(0x07c) = 0xcc016164;
+	F(0x080) = 0x33008020;
 	F(0x090) = 0xffff0000;
 	F(0x094) = 0xffffffff;
 	F(0x098) = 0xffffffff;
@@ -260,7 +258,10 @@ void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p)
 	F(0x254) = room;
 	F(0x258) = p->header_units;
 	F(0x25c) = room;
-	F(0x26c) = 0x28f5;
+	/*
+	 * 0x268 and 0x26c stay 0: the engine's own rate control, row by row
+	 * towards a size of the picture, is off. The QP is the caller's.
+	 */
 	F(0x278) = 0x80;
 
 	if (p->smart) {
@@ -285,11 +286,9 @@ void veu_job(u32 *f, const struct veu_layout *l, const struct veu_picture *p)
 		F(0x044) = 0xff0;
 		F(0x054) = p->first ? 0xff : 0x2ff;
 		F(0x15c) = 0x005555ab;
-		F(0x268) = 0x01cc0002;
 	} else {
 		F(0x054) = 0x2f0;
 		F(0x15c) = 0x00555555;
-		F(0x268) = 0x01cc0043;
 	}
 
 	if (p->h265)
