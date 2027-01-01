@@ -25,6 +25,7 @@ struct awb_config {
 	uint16_t min_gain, max_gain;
 	const int32_t (*locus)[2];	/* AWB_LOCUS_POINTS, Q12 */
 	uint16_t warmth;		/* Q8, on red and blue over green */
+	bool flat;			/* grey cells all the same, no edges */
 };
 
 struct awb_controller {

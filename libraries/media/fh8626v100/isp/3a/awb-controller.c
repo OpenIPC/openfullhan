@@ -46,6 +46,10 @@
  *
  * The grey-world mode takes the mean of all usable cells, without the zone
  * or the locus.
+ *
+ * With flat set, step 2 leaves the brightness out and step 3 is skipped: the
+ * edges round a reflection of the sky are strong, and not of the light that
+ * falls on the scene.
  */
 #include "awb-controller.h"
 
@@ -197,7 +201,8 @@ static bool estimate(struct awb_controller *awb, const struct fh8626_grid *grid,
 			near[i] = 1;
 		if (d2 < ZONE * ZONE) {
 			uint32_t bright = g >> 4 < 1024 ? g >> 4 : 1024;
-			int64_t w = (ZONE * ZONE - d2) * bright >> 4;
+			int64_t w = (ZONE * ZONE - d2) *
+				    (awb->config.flat ? 1024 : bright) >> 4;
 
 			near[i] = 2;
 			sx += w * cx[i];
@@ -254,7 +259,7 @@ static bool estimate(struct awb_controller *awb, const struct fh8626_grid *grid,
 		}
 	}
 	awb->edge_pairs = pairs;
-	if (pairs && er && eb) {
+	if (!awb->config.flat && pairs && er && eb) {
 		x = ratio_log(eb, eg);
 		y = ratio_log(er, eg);
 		if (locus_distance(awb, x, y, NULL, NULL) < EDGE_ZONE * EDGE_ZONE)
