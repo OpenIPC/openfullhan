@@ -170,9 +170,12 @@ with these changes measured on that camera.
   greys neutral; 30 % goes magenta). In `mis4001_mipi_attr.hex` the first three
   steps are then 2000: at 1x gain 2074 left blacks short of red and 1870 turned
   them magenta. The last four steps (256x and up) are 10 % below the scaled
-  values: in a dark room in colour, at the sensor's highest gain (about 255x),
-  those left the walls greener and lost detail in the dark parts. The other
-  steps are the scaled values.
+  values. Tested in a dark room in colour at about 1022x total gain
+  (`isp_again` 255.5x, `isp_dgain` 4x), which is the 1024x step, with white balance held at
+  602/537 (red/blue): the scaled value left the walls greener and lost detail
+  in the dark parts; the lower one also makes dark parts brighter. The 256x,
+  512x and 2048x steps are lowered by the same 10 % and were not tested. The
+  other steps are the scaled values.
 - **Colour matrices** (`0x238`, 4 x 24 bytes, 3x3 int13 with rows summing to
   512): in `mis4001_mipi_attr.hex`, `[[612, -126, 26], [-89, 721, -120], [5,
   -56, 563]]`, fitted to a second camera looking at the same scene in daylight.
