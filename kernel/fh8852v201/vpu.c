@@ -65,7 +65,9 @@
 #define VPU_OSD_MATRIX(p)	(0x1028 + (p) * 0x38)
 #define VPU_SAD_ADDR		0x12dc
 #define VPU_SAD_STRIDE		0x12e0
-#define VPU_FILTER(b)		(0x1f40 + (b) * 0x200)
+/* Each channel has its own tables: the second one's are at 0x2740 */
+#define VPU_FILTERS		4
+#define VPU_FILTER(c, b)	(0x1f40 + ((c) * VPU_FILTERS + (b)) * 0x200)
 #define VPU_FILTER_ONE		(0x100 << 10)
 
 /* The third one makes RGB only, and is not used */
@@ -547,10 +549,13 @@ int fh_vpu_prepare(struct fh_vpu *vpu)
 	}
 	vpu_write(vpu, VPU_CTRL_IDLE, VPU_CTRL);
 
-	for (b = 0; b < 4; b++) {
-		for (i = 0; i < 64; i++) {
-			vpu_write(vpu, VPU_FILTER_ONE, VPU_FILTER(b) + i * 8);
-			vpu_write(vpu, 0, VPU_FILTER(b) + i * 8 + 4);
+	for (c = 0; c < VPU_CHANNELS; c++) {
+		for (b = 0; b < VPU_FILTERS; b++) {
+			for (i = 0; i < 64; i++) {
+				vpu_write(vpu, VPU_FILTER_ONE,
+					  VPU_FILTER(c, b) + i * 8);
+				vpu_write(vpu, 0, VPU_FILTER(c, b) + i * 8 + 4);
+			}
 		}
 	}
 
