@@ -198,6 +198,24 @@ EXPORT FH_SINT32 awb_registerCallback(const struct awb_callback *callback)
 	return 0;
 }
 
+/*
+ * Light greener than daylight is that of lamps, and a scene under them is dim.
+ * In the sun it is that of leaves: 0 up to 8 lines of exposure, 256 from 32.
+ */
+static uint16_t lamp_green(const struct ae_controller *ae)
+{
+	uint64_t lines = (uint64_t)ae->current_exposure_lines *
+			 ae->current_analog_gain * ae->current_digital_gain /
+			 64;	/* Q6 */
+
+	if (lines <= 8 * 64)
+		return 0;
+	if (lines >= 32 * 64)
+		return 256;
+
+	return (lines - 8 * 64) * 256 / (24 * 64);
+}
+
 static void white_balance(struct isp *isp)
 {
 	const AWB_ENABLE_CFG *en = &isp->awb_cfg.stAwbEnableCfg;
@@ -223,6 +241,7 @@ static void white_balance(struct isp *isp)
 	} else if (!isp->awb_set || en->bAwbEn) {
 		ISP_AWB_GAIN found;
 
+		awb->green = lamp_green(&isp->ae);
 		awb_controller_update(awb, g);
 		found.u16Rgain = awb->current_gain_r;
 		found.u16Ggain = awb->current_gain_g;

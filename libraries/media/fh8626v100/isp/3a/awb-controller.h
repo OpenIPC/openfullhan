@@ -40,6 +40,7 @@ struct awb_controller {
 	int32_t est_x, est_y;
 	int32_t wp_x, wp_y;
 	bool have_estimate, tracking, apply_pending;
+	uint16_t green;			/* Q8, from the caller: see flat */
 	unsigned int move_count;
 
 	/* Results of the last frame. */
