@@ -205,6 +205,9 @@ static int read_sensor(void)
 		sensor.black = clamp_u32(data->blc_param_cfg.blc_value, 0,
 					 255) * 4;
 	free(data);
+	/* The vendor's program takes 65 of 1023, and its curves lift the rest */
+	if (isp.sc2336)
+		sensor.black = 65 * 4;
 	return 0;
 }
 
