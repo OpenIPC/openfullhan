@@ -320,7 +320,7 @@ int main(int argc, char **argv)
 	AWB_DEFAULT_CFG awb, awb_was;
 	ISP_AE_STATUS st;
 	ISP_AWB_GAIN gain;
-	ISP_SAT_CFG sat;
+	ISP_SAT_CFG sat, sat_was;
 	pthread_t thread;
 	int late = !!word(argc, argv, "late");
 	void *lib;
@@ -390,7 +390,8 @@ int main(int argc, char **argv)
 	awb.stAwbEnableCfg.bMwbEn = FH_TRUE;
 	awb.stAwbManualCfg.stAwbGain = (ISP_AWB_GAIN){ 700, 512, 900 };
 	CHECK(API_ISP_SetAwbDefaultCfg(&awb));
-	CHECK(API_ISP_GetSaturation(&sat));
+	CHECK(API_ISP_GetSaturation(&sat_was));
+	sat = sat_was;
 	sat.bGainMappingEn = FH_FALSE;
 	sat.u08Sat = 0;
 	CHECK(API_ISP_SetSaturation(&sat));
@@ -408,6 +409,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	CHECK(API_ISP_SetAwbDefaultCfg(&awb_was));
+	run("grey", 0.5);
+	CHECK(API_ISP_GetAwbGain(&gain));
+	if (gain.u16Rgain != 512 || gain.u16Ggain != 512 ||
+	    gain.u16Bgain != 512) {
+		printf("FAIL gains %u %u %u without colour\n", gain.u16Rgain,
+		       gain.u16Ggain, gain.u16Bgain);
+		return 1;
+	}
+	CHECK(API_ISP_SetSaturation(&sat_was));
 
 	bayer = sensor->get_sensor_mirror_flip_bayer_format();
 	CHECK(API_ISP_SetMirrorAndflipEx(1, 0, bayer[2]));

@@ -250,6 +250,14 @@ static void white_balance(struct isp *isp)
 		wb[0] = awb_gain.u16Rgain;
 		wb[1] = awb_gain.u16Ggain;
 		wb[2] = awb_gain.u16Bgain;
+		/*
+		 * A picture without colour is one of infrared light, which all
+		 * pixels see alike: gains would only take the bright parts to
+		 * white.
+		 */
+		if (!isp->look.sat)
+			for (i = 0; i < 3; i++)
+				wb[i] = AWB_UNIT_GAIN_Q9;
 	}
 }
 
