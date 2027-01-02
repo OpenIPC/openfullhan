@@ -306,17 +306,11 @@ static void veu_message_mem(u32 *m, const struct veu_picture *p, u32 offset,
 	m[3] = p->refs_cpu + offset;
 }
 
-/* How the QP moves over four pictures, or two of H.265 */
-static u32 veu_wave(u32 n)
-{
-	return (n & 3) < 2 ? 0xff : 0;
-}
-
 void veu_ctu_message(u32 *m, const struct veu_layout *l,
 		     const struct veu_picture *p)
 {
-	u32 cur = p->number & 1, ref = p->idr ? cur : !cur, n = p->number;
-	u32 slice, wave[4] = { };
+	u32 cur = p->number & 1, ref = p->idr ? cur : !cur;
+	u32 slice;
 	int i;
 
 	memset(m, 0, VEU_CTU_WORDS * 4);
@@ -358,13 +352,14 @@ void veu_ctu_message(u32 *m, const struct veu_layout *l,
 	m[79] = 0x20202020;
 	m[80] = 0x20202020;
 
-	if (!p->idr && !p->key) {
-		for (i = 0; i < 4; i++)
-			wave[i] = p->h265 ? veu_wave(2 * (n + i / 2)) :
-					    veu_wave(n + i);
-	}
-	m[82] = (p->h265 ? 0 : 1) | wave[0] << 8 | wave[1] << 16 | wave[2] << 24;
-	m[83] = wave[3] | 0x20200000;
+	/*
+	 * The vendor's "line qp delta", four signed bytes from m[82] bit 8 to
+	 * m[83] bit 7, stays 0. The vendor lowers the QP by one in half of them
+	 * on ordinary P pictures. A still scene's were 2 to 2.5 times larger
+	 * for it, and a repeated picture gained no PSNR.
+	 */
+	m[82] = p->h265 ? 0 : 1;
+	m[83] = 0x20200000;
 	m[84] = 0x00200000;
 	m[86] = 0x00080000;
 	m[87] = 0x4;
