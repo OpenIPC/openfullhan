@@ -87,9 +87,9 @@ static const int32_t sc2336_locus[AWB_LOCUS_POINTS][2] = {
 #define SC2336_LUMA	1536
 
 /* The level of the automatic exposure while the caller has set none */
-unsigned int three_a_luma(const struct isp *isp)
+unsigned int three_a_luma(bool sc2336)
 {
-	return isp->sc2336 ? SC2336_LUMA : DEFAULT_AE_TARGET_LUMA;
+	return sc2336 ? SC2336_LUMA : DEFAULT_AE_TARGET_LUMA;
 }
 
 /* A picture that comes back from a pause keeps its gains */
@@ -103,7 +103,7 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 	if (!isp->look.dgain)
 		isp->look.dgain = 64;
 
-	ae_controller_set_defaults(&ae, three_a_luma(isp));
+	ae_controller_set_defaults(&ae, three_a_luma(isp->sc2336));
 	ae.frame_lines = s->frame_lines;
 	ae.line_time_ns = s->line_ns;
 	ae.min_lines = s->min_lines;

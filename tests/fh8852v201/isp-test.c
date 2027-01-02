@@ -151,6 +151,9 @@ static void at_most_700(ISP_AWB_GAIN *gain)
 	mockCb_setWbGain(gain);
 }
 
+/* The level the library sets for the sensor: 96 for an SC2336 */
+static int usual = 116;
+
 /*
  * The controller goes up to half a stop over it for shadows, one under it for
  * highlights, and rests a quarter off that: 1.30 and 0.65 times here
@@ -297,7 +300,7 @@ static void block_runs(int argc, char **argv)
 			run(on % 2 ? "on" : "off", 1);
 		}
 	}
-	settled("end", 116);
+	settled("end", usual);
 	if (word(argc, argv, "kill")) {
 		puts("PASSED so far");
 		raise(SIGKILL);
@@ -334,6 +337,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("%s\n", sensor->name);
+	if (!strncmp(sensor->name, "sc2336", 6))
+		usual = 96;
 	if (strstr("gc1054_mipi sc1345_mipi", sensor->name))
 		input = (FH_SIZE){ 1280, 720 };
 
@@ -364,7 +369,7 @@ int main(int argc, char **argv)
 	}
 
 	run("start", 4);
-	settled("start", 116);
+	settled("start", usual);
 
 	CHECK(API_ISP_GetAeDefaultCfg(&ae_was));
 	ae = ae_was;
@@ -410,7 +415,7 @@ int main(int argc, char **argv)
 	usleep(300000);
 	CHECK(API_ISP_Resume());
 	run("resumed", 3);
-	settled("resumed", 116);
+	settled("resumed", usual);
 
 	CHECK(awb_registerCallback(&(struct awb_callback) {
 		mockCb_setWbCfg, at_most_700, mockCb_getWbGain }));
@@ -422,7 +427,7 @@ int main(int argc, char **argv)
 		mockCb_setWbCfg, mockCb_setWbGain, mockCb_getWbGain }));
 	blocks_off();
 	run("let go", 1);
-	settled("let go", 116);
+	settled("let go", usual);
 	CHECK(API_ISP_DetectPicSize());
 
 end:

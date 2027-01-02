@@ -154,7 +154,7 @@ void blocks_update(struct isp *isp, const struct isp_block_cfg *cfg,
 void blocks_init(struct isp *isp, uint32_t which);
 void blocks_apply(struct isp *isp, uint32_t all);
 
-unsigned int three_a_luma(const struct isp *isp);
+unsigned int three_a_luma(bool sc2336);
 void three_a_init(struct isp *isp, const struct isp_sensor *sensor);
 void three_a_config(struct isp *isp, const struct isp_sensor *sensor);
 void three_a_run(struct isp *isp, const struct isp_sensor *sensor);

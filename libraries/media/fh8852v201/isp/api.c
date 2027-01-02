@@ -624,8 +624,8 @@ EXPORT FH_SINT32 API_ISP_GetAeDefaultCfg(AE_DEFAULT_CFG *pstAeDefaultCfg)
 		cfg->stAeEnableCfg.bAscEn = FH_TRUE;
 		cfg->stAeEnableCfg.bAgcEn = FH_TRUE;
 		cfg->stAeAntiflickerCfg.u16Frequency = 50;
-		cfg->stAeLumaCfg.u08LumaRef = three_a_luma(&isp) / 16;
-		cfg->stAeLumaCfg.u08LumaRefHigh = three_a_luma(&isp) / 16;
+		cfg->stAeLumaCfg.u08LumaRef = three_a_luma(is_sc2336()) / 16;
+		cfg->stAeLumaCfg.u08LumaRefHigh = three_a_luma(is_sc2336()) / 16;
 		cfg->stAeLumaCfg.u08LumaRefLow =
 			DEFAULT_AE_LOW_LIGHT_TARGET / 16;
 		cfg->stAeRangeCfg.u16InttMin = sensor.line_ns / 1000 + 1;
