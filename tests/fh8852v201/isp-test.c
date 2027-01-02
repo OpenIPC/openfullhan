@@ -151,6 +151,9 @@ static void at_most_700(ISP_AWB_GAIN *gain)
 	mockCb_setWbGain(gain);
 }
 
+/* The level the library sets for the sensor: 96 for an SC2336 */
+static int usual = 116;
+
 /*
  * The controller goes up to half a stop over it for shadows, one under it for
  * highlights, and rests a quarter off that: 1.30 and 0.65 times here
@@ -297,7 +300,7 @@ static void block_runs(int argc, char **argv)
 			run(on % 2 ? "on" : "off", 1);
 		}
 	}
-	settled("end", 116);
+	settled("end", usual);
 	if (word(argc, argv, "kill")) {
 		puts("PASSED so far");
 		raise(SIGKILL);
@@ -317,7 +320,7 @@ int main(int argc, char **argv)
 	AWB_DEFAULT_CFG awb, awb_was;
 	ISP_AE_STATUS st;
 	ISP_AWB_GAIN gain;
-	ISP_SAT_CFG sat;
+	ISP_SAT_CFG sat, sat_was;
 	pthread_t thread;
 	int late = !!word(argc, argv, "late");
 	void *lib;
@@ -334,6 +337,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("%s\n", sensor->name);
+	if (!strncmp(sensor->name, "sc2336", 6))
+		usual = 96;
 	if (strstr("gc1054_mipi sc1345_mipi", sensor->name))
 		input = (FH_SIZE){ 1280, 720 };
 
@@ -364,7 +369,7 @@ int main(int argc, char **argv)
 	}
 
 	run("start", 4);
-	settled("start", 116);
+	settled("start", usual);
 
 	CHECK(API_ISP_GetAeDefaultCfg(&ae_was));
 	ae = ae_was;
@@ -385,7 +390,8 @@ int main(int argc, char **argv)
 	awb.stAwbEnableCfg.bMwbEn = FH_TRUE;
 	awb.stAwbManualCfg.stAwbGain = (ISP_AWB_GAIN){ 700, 512, 900 };
 	CHECK(API_ISP_SetAwbDefaultCfg(&awb));
-	CHECK(API_ISP_GetSaturation(&sat));
+	CHECK(API_ISP_GetSaturation(&sat_was));
+	sat = sat_was;
 	sat.bGainMappingEn = FH_FALSE;
 	sat.u08Sat = 0;
 	CHECK(API_ISP_SetSaturation(&sat));
@@ -403,6 +409,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	CHECK(API_ISP_SetAwbDefaultCfg(&awb_was));
+	run("grey", 0.5);
+	CHECK(API_ISP_GetAwbGain(&gain));
+	if (gain.u16Rgain != 512 || gain.u16Ggain != 512 ||
+	    gain.u16Bgain != 512) {
+		printf("FAIL gains %u %u %u without colour\n", gain.u16Rgain,
+		       gain.u16Ggain, gain.u16Bgain);
+		return 1;
+	}
+	CHECK(API_ISP_SetSaturation(&sat_was));
 
 	bayer = sensor->get_sensor_mirror_flip_bayer_format();
 	CHECK(API_ISP_SetMirrorAndflipEx(1, 0, bayer[2]));
@@ -410,7 +425,7 @@ int main(int argc, char **argv)
 	usleep(300000);
 	CHECK(API_ISP_Resume());
 	run("resumed", 3);
-	settled("resumed", 116);
+	settled("resumed", usual);
 
 	CHECK(awb_registerCallback(&(struct awb_callback) {
 		mockCb_setWbCfg, at_most_700, mockCb_getWbGain }));
@@ -422,7 +437,7 @@ int main(int argc, char **argv)
 		mockCb_setWbCfg, mockCb_setWbGain, mockCb_getWbGain }));
 	blocks_off();
 	run("let go", 1);
-	settled("let go", 116);
+	settled("let go", usual);
 	CHECK(API_ISP_DetectPicSize());
 
 end:

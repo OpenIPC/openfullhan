@@ -76,12 +76,21 @@ static void read_exposure(struct isp *isp, const struct isp_sensor *s)
 
 /*
  * B/G and R/G of a grey surface for an SC2336, warm to cool, from the vendor's
- * calibration. Its program gives red and blue about 1/15 more than that.
+ * calibration. Its program gives red and blue a little more than that, which
+ * is from its gains in two rooms with daylight. In the sun its picture is much
+ * warmer than this one.
  */
 static const int32_t sc2336_locus[AWB_LOCUS_POINTS][2] = {
 	{ 1420, 3342 }, { 1775, 2732 }, { 2363, 2203 }, { 3476, 1816 },
 };
-#define SC2336_WARMTH	273
+#define SC2336_WARMTH	264
+#define SC2336_LUMA	1536
+
+/* The level of the automatic exposure while the caller has set none */
+unsigned int three_a_luma(bool sc2336)
+{
+	return sc2336 ? SC2336_LUMA : DEFAULT_AE_TARGET_LUMA;
+}
 
 /* A picture that comes back from a pause keeps its gains */
 void three_a_init(struct isp *isp, const struct isp_sensor *s)
@@ -94,7 +103,7 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 	if (!isp->look.dgain)
 		isp->look.dgain = 64;
 
-	ae_controller_set_defaults(&ae, DEFAULT_AE_TARGET_LUMA);
+	ae_controller_set_defaults(&ae, three_a_luma(isp->sc2336));
 	ae.frame_lines = s->frame_lines;
 	ae.line_time_ns = s->line_ns;
 	ae.min_lines = s->min_lines;
@@ -118,6 +127,7 @@ void three_a_init(struct isp *isp, const struct isp_sensor *s)
 		awb.mode = AWB_MODE_WHITE_POINT;
 		awb.locus = sc2336_locus;
 		awb.warmth = SC2336_WARMTH;
+		awb.flat = true;
 	}
 	awb_controller_init(&isp->awb, &awb);
 	awb_controller_sync(&isp->awb);
@@ -188,6 +198,24 @@ EXPORT FH_SINT32 awb_registerCallback(const struct awb_callback *callback)
 	return 0;
 }
 
+/*
+ * Light greener than daylight is that of lamps, and a scene under them is dim.
+ * In the sun it is that of leaves: 0 up to 8 lines of exposure, 256 from 32.
+ */
+static uint16_t lamp_green(const struct ae_controller *ae)
+{
+	uint64_t lines = (uint64_t)ae->current_exposure_lines *
+			 ae->current_analog_gain * ae->current_digital_gain /
+			 64;	/* Q6 */
+
+	if (lines <= 8 * 64)
+		return 0;
+	if (lines >= 32 * 64)
+		return 256;
+
+	return (lines - 8 * 64) * 256 / (24 * 64);
+}
+
 static void white_balance(struct isp *isp)
 {
 	const AWB_ENABLE_CFG *en = &isp->awb_cfg.stAwbEnableCfg;
@@ -213,6 +241,7 @@ static void white_balance(struct isp *isp)
 	} else if (!isp->awb_set || en->bAwbEn) {
 		ISP_AWB_GAIN found;
 
+		awb->green = lamp_green(&isp->ae);
 		awb_controller_update(awb, g);
 		found.u16Rgain = awb->current_gain_r;
 		found.u16Ggain = awb->current_gain_g;
@@ -221,6 +250,14 @@ static void white_balance(struct isp *isp)
 		wb[0] = awb_gain.u16Rgain;
 		wb[1] = awb_gain.u16Ggain;
 		wb[2] = awb_gain.u16Bgain;
+		/*
+		 * A picture without colour is one of infrared light, which all
+		 * pixels see alike: gains would only take the bright parts to
+		 * white.
+		 */
+		if (!isp->look.sat)
+			for (i = 0; i < 3; i++)
+				wb[i] = AWB_UNIT_GAIN_Q9;
 	}
 }
 

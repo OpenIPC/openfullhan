@@ -46,6 +46,13 @@
  *
  * The grey-world mode takes the mean of all usable cells, without the zone
  * or the locus.
+ *
+ * With flat set, step 2 leaves the brightness out and step 3 is skipped: the
+ * edges round a reflection of the sky are strong, and not of the light that
+ * falls on the scene. Lamps can be greener than the locus, so that a white wall
+ * is outside the zone. On the green side of the locus the zone then grows to
+ * GREEN_ZONE, and step 4 pulls the estimate to within GREEN_PULL. How far, the
+ * caller says with green, 0 to 256: outdoors leaves would count as grey.
  */
 #include "awb-controller.h"
 
@@ -54,6 +61,8 @@
 #define ZONE		48
 #define EDGE_ZONE	(2 * ZONE)
 #define LOCUS_PULL	12
+#define GREEN_ZONE	96
+#define GREEN_PULL	48
 #define MIN_GREY_CELLS	8
 #define FULL_CONFIDENCE	64
 #define MIN_EDGE_PAIRS	16
@@ -147,6 +156,8 @@ static int64_t locus_distance(const struct awb_controller *awb, int32_t x, int32
 
 void awb_controller_sync(struct awb_controller *awb)
 {
+	int32_t zone = awb->config.flat ? GREEN_ZONE : ZONE;
+
 	if (!awb->current_gain_r || !awb->current_gain_g || !awb->current_gain_b)
 		return;
 	/* A neutral surface reads B/G = gain_g / gain_b, R/G likewise. */
@@ -155,7 +166,7 @@ void awb_controller_sync(struct awb_controller *awb)
 	awb->wp_y = ratio_log(awb->current_gain_g, awb->current_gain_r) +
 		    ratio_log(awb->config.warmth, 256);
 	awb->apply_pending = false;
-	if (locus_distance(awb, awb->wp_x, awb->wp_y, NULL, NULL) >= ZONE * ZONE) {
+	if (locus_distance(awb, awb->wp_x, awb->wp_y, NULL, NULL) >= zone * zone) {
 		awb->wp_x = awb->locus[DEFAULT_POINT + 1][0];
 		awb->wp_y = awb->locus[DEFAULT_POINT + 1][1];
 		awb->apply_pending = true;
@@ -178,10 +189,14 @@ static bool estimate(struct awb_controller *awb, const struct fh8626_grid *grid,
 	unsigned int i, grey = 0, pairs = 0, usable = 0;
 	int32_t gx, gy, x = 0, y = 0, px, py;
 	uint32_t lambda = 0;
+	int32_t pull = LOCUS_PULL;
+	int32_t green = awb->config.flat ? awb->green : 0;
+	int32_t green_zone = ZONE + (GREEN_ZONE - ZONE) * green / 256;
 	int64_t d2;
 
 	for (i = 0; i < GRID_CELLS; i++) {
 		uint32_t r = grid->r[i], g = grid->g[i], b = grid->b[i];
+		int64_t zone = ZONE * ZONE;
 
 		near[i] = 0;
 		if (g < MIN_GREEN_Q4 || r < 16 || b < 16 || grid->max[i] >= CLIP_SAMPLE)
@@ -192,12 +207,15 @@ static bool estimate(struct awb_controller *awb, const struct fh8626_grid *grid,
 		tb += b;
 		cx[i] = ratio_log(b, g);
 		cy[i] = ratio_log(r, g);
-		d2 = locus_distance(awb, cx[i], cy[i], NULL, NULL);
+		d2 = locus_distance(awb, cx[i], cy[i], &px, &py);
+		if (cx[i] + cy[i] < px + py)
+			zone = green_zone * green_zone;
 		if (d2 < EDGE_ZONE * EDGE_ZONE)
 			near[i] = 1;
-		if (d2 < ZONE * ZONE) {
+		if (d2 < zone) {
 			uint32_t bright = g >> 4 < 1024 ? g >> 4 : 1024;
-			int64_t w = (ZONE * ZONE - d2) * bright >> 4;
+			int64_t w = (zone - d2) *
+				    (awb->config.flat ? 1024 : bright) >> 4;
 
 			near[i] = 2;
 			sx += w * cx[i];
@@ -254,7 +272,7 @@ static bool estimate(struct awb_controller *awb, const struct fh8626_grid *grid,
 		}
 	}
 	awb->edge_pairs = pairs;
-	if (pairs && er && eb) {
+	if (!awb->config.flat && pairs && er && eb) {
 		x = ratio_log(eb, eg);
 		y = ratio_log(er, eg);
 		if (locus_distance(awb, x, y, NULL, NULL) < EDGE_ZONE * EDGE_ZONE)
@@ -267,11 +285,13 @@ static bool estimate(struct awb_controller *awb, const struct fh8626_grid *grid,
 
 	/* Pull towards the locus. */
 	d2 = locus_distance(awb, gx, gy, &px, &py);
-	if (d2 > LOCUS_PULL * LOCUS_PULL) {
+	if (gx + gy < px + py)
+		pull += (GREEN_PULL - LOCUS_PULL) * green / 256;
+	if (d2 > pull * pull) {
 		int32_t d = (int32_t)fx_isqrt((uint64_t)d2);
 
-		gx = px + (gx - px) * LOCUS_PULL / d;
-		gy = py + (gy - py) * LOCUS_PULL / d;
+		gx = px + (gx - px) * pull / d;
+		gy = py + (gy - py) * pull / d;
 	}
 	*ex = gx;
 	*ey = gy;
